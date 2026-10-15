@@ -136,8 +136,8 @@ export function JobView({ id }: { id: string }) {
         {tokenMissing ? (
           <p className="text-sm leading-6">
             Manca <span className="font-medium">PHOTOKEYWORDER_API_TOKEN</span>.
-            L&apos;endpoint c&apos;è (`POST /v1/images/`), ma senza token non parto.
-            Generazione e cernita non si fermano.
+            Senza token non mando nulla a PhotoKeyworder. Generazione e cernita
+            non si fermano.
           </p>
         ) : null}
         {job.keywordStatus === "running" || keywording ? (
