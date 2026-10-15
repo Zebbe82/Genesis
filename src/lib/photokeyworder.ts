@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import { redactSecrets } from "./redact";
 
 /**
  * PhotoKeyworder image keywording client.
@@ -90,7 +91,7 @@ export async function keywordImage(input: {
 }): Promise<PhotoKeyworderMetadata> {
   const token = photoKeyworderToken();
   if (!token) {
-    throw new PhotoKeyworderError("Manca PHOTOKEYWORDER_API_TOKEN", 401);
+    throw new PhotoKeyworderError("Keywording non disponibile sul server.", 401);
   }
 
   const prepared = await uploadJpeg(input.jpeg);
@@ -132,7 +133,7 @@ export async function keywordImage(input: {
 
   if (!response.ok || !payload || payload.success === false) {
     throw new PhotoKeyworderError(
-      payload?.error || `PhotoKeyworder ha risposto ${response.status}`,
+      redactSecrets(payload?.error || `Keywording ha risposto ${response.status}`),
       response.status,
       payload?.error_code,
     );

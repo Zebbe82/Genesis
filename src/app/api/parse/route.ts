@@ -1,7 +1,9 @@
 import { briefFromShares, parseOrderLocally } from "@/lib/brief";
+import { getBalance } from "@/lib/credit";
 import { MAX_TARGET } from "@/lib/models";
 import { chatText, extractJson, openRouterConfigured } from "@/lib/openrouter";
 import { isRatio } from "@/lib/ratios";
+import { redactSecrets } from "@/lib/redact";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -55,7 +57,7 @@ export async function POST(request: Request) {
     );
   }
 
-  if (!openRouterConfigured()) {
+  if (getBalance() < 1 || !openRouterConfigured()) {
     return Response.json({
       brief: parseOrderLocally(orderText, targetCount),
       source: "local",
@@ -103,10 +105,11 @@ export async function POST(request: Request) {
     return Response.json({ brief, source: "openrouter", warning: null });
   } catch (error) {
     const message = error instanceof Error ? error.message : "lettura non riuscita";
+    console.warn("parse fallback", redactSecrets(message));
     return Response.json({
       brief: parseOrderLocally(orderText, targetCount),
       source: "local",
-      warning: `OpenRouter non ha letto l'ordine (${message}). Ho usato la lettura locale.`,
+      warning: "Non sono riuscito a leggere l'ordine dal modello. Ho usato la lettura locale.",
     });
   }
 }

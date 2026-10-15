@@ -6,7 +6,9 @@ import { exiftool } from "exiftool-vendored";
 import { parseOrderLocally, constraintSentences } from "../src/lib/brief";
 import { buildPlan } from "../src/lib/planner";
 import { fitToRatio } from "../src/lib/crop";
+import { getBalance, grantCredit, refundCredit, tryDebit } from "../src/lib/credit";
 import { previewRatio } from "../src/lib/models";
+import { explicitAspectRatio } from "../src/lib/ratios";
 import { simulateImage } from "../src/lib/simulate";
 import { writeStockMetadata } from "../src/lib/metadata";
 
@@ -69,7 +71,13 @@ assert.equal(prompts.size, 24);
 for (const slot of plan) {
   assert.match(slot.prompt, /Correct anatomy only/);
   assert.match(slot.prompt, /No text, letters/);
+  assert.equal(explicitAspectRatio(slot.requestedRatio), slot.requestedRatio);
+  assert.notEqual(slot.requestedRatio.toLowerCase(), "auto");
 }
+assert.equal(explicitAspectRatio("32:9"), "32:9");
+assert.throws(() => explicitAspectRatio("auto"));
+assert.throws(() => explicitAspectRatio("Auto"));
+assert.throws(() => explicitAspectRatio(""));
 const framed = constraintSentences(
   { ...coffee, noText: true },
   true,
@@ -80,6 +88,19 @@ assert.match(framed, /central third empty/);
 assert.match(framed, /center-cropped to 32:9/);
 
 async function main() {
+  process.env.LOTTO_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "lotto-credit-"));
+  assert.equal(getBalance(), 0);
+  assert.equal(tryDebit(1), false);
+  assert.equal(getBalance(), 0);
+  assert.equal(grantCredit(2), 2);
+  assert.equal(tryDebit(1), true);
+  assert.equal(getBalance(), 1);
+  refundCredit(1);
+  assert.equal(getBalance(), 2);
+  assert.equal(tryDebit(1), true);
+  assert.equal(tryDebit(1), true);
+  assert.equal(tryDebit(1), false);
+
   const slot = plan.find((item) => item.requestedRatio === "32:9");
   assert.ok(slot);
   const raw = await simulateImage(slot, christmas);

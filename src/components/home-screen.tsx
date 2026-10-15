@@ -22,8 +22,7 @@ import { PRESET_RATIOS, isRatio } from "@/lib/ratios";
 import type { Brief, JobSummary } from "@/lib/types";
 
 type Status = {
-  openrouter: boolean;
-  photokeyworder: boolean;
+  credit: number;
 };
 
 function money(value: number): string {
@@ -159,13 +158,20 @@ export function HomeScreen() {
         </p>
       </section>
 
-      {status && !status.openrouter ? (
-        <p className="rounded-xl bg-secondary px-4 py-3 text-sm leading-6">
-          Manca <span className="font-medium">OPENROUTER_API_KEY</span>. I tre
-          modelli restano selezionabili e il lotto gira in simulazione: immagini
-          segnaposto e cernita finta.
-        </p>
-      ) : null}
+      <p id="credit-balance" className="rounded-xl bg-secondary px-4 py-3 text-sm leading-6">
+        {status ? (
+          status.credit > 0 ? (
+            <>Credito sul server: {status.credit}. Ogni generazione, ogni cernita e ogni keywording ne consumano uno.</>
+          ) : (
+            <>
+              Credito sul server: 0. Senza credito non si genera, non si fa la cernita
+              e non si manda nulla a PhotoKeyworder. Reinstallare l&apos;app non aggiunge credito.
+            </>
+          )
+        ) : (
+          "Leggo il credito sul server…"
+        )}
+      </p>
 
       <Card>
         <CardHeader>
@@ -487,12 +493,13 @@ export function HomeScreen() {
                 note.far ? (
                   <p key={note.ratio} className="rounded-lg bg-destructive/10 px-3 py-2 text-destructive">
                     {note.requested} è lontano da quello che questo modello sa emettere
-                    (il più vicino è {note.generated}). L&apos;immagine verrà ritagliata
-                    al centro e una cornice può stringersi.
+                    (il più vicino è {note.generated}). Mandiamo comunque {note.requested}.
+                    Se il file torna diverso, lo ritagliamo al centro e una cornice può stringersi.
                   </p>
                 ) : note.crop ? (
                   <p key={note.ratio} className="text-muted-foreground">
-                    {note.requested} non è nativo: chiedo {note.generated} e ritaglio al centro.
+                    {note.requested} non è nativo (il più vicino è {note.generated}).
+                    Mandiamo comunque {note.requested}. Se il file torna diverso, lo ritagliamo al centro.
                   </p>
                 ) : null,
               )}
@@ -514,10 +521,9 @@ export function HomeScreen() {
               />
               <span>
                 A cernita finita, manda le tenute a PhotoKeyworder.
-                {autoKeyword && status && !status.photokeyworder ? (
+                {autoKeyword && status && status.credit < 1 ? (
                   <span className="mt-1 block text-muted-foreground">
-                    Manca PHOTOKEYWORDER_API_TOKEN. Il lotto parte lo stesso e, a
-                    fine cernita, il keywording resta in attesa.
+                    Senza credito il server non le manda.
                   </span>
                 ) : null}
               </span>
@@ -535,7 +541,7 @@ export function HomeScreen() {
               type="button"
               size="lg"
               className="h-10 w-full sm:w-fit"
-              disabled={starting || issues.length > 0}
+              disabled={starting || issues.length > 0 || !status || status.credit < 1}
               onClick={() => void startJob()}
             >
               {starting ? "Avvio…" : "Avvia il lotto"}

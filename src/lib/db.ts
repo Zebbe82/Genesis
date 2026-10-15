@@ -57,6 +57,8 @@ type ImageRow = {
 const globalStore = globalThis as unknown as { __lottoDb?: DatabaseSync };
 
 export function dataDir(): string {
+  const override = process.env.LOTTO_DATA_DIR?.trim();
+  if (override) return path.resolve(override);
   return path.join(process.cwd(), "data");
 }
 
@@ -106,6 +108,13 @@ function openDatabase(): DatabaseSync {
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS images_job ON images(job_id, slot_index);
+    CREATE TABLE IF NOT EXISTS account (
+      id TEXT PRIMARY KEY,
+      balance INTEGER NOT NULL
+    );
+    INSERT INTO account (id, balance)
+      SELECT 'server', 0
+      WHERE NOT EXISTS (SELECT 1 FROM account WHERE id = 'server');
   `);
   return db;
 }

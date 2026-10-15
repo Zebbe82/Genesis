@@ -16,10 +16,12 @@ import {
 } from "./db";
 import { getModel } from "./models";
 import { writeStockMetadata } from "./metadata";
+import { CREDIT_REQUIRED, getBalance, refundCredit, tryDebit } from "./credit";
 import { generateImage } from "./openrouter";
 import { keywordImage, photoKeyworderConfigured } from "./photokeyworder";
 import { reviewImage } from "./qa";
-import { fakeVerdict, simulateImage } from "./simulate";
+import { redactSecrets } from "./redact";
+import { explicitAspectRatio } from "./ratios";
 import type { JobRow } from "./db";
 
 const globalRun = globalThis as unknown as {
@@ -37,25 +39,14 @@ function keywordSet(): Set<string> {
   return globalRun.__lottoKeywording;
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function clientError(error: unknown, fallback: string): string {
+  const message = error instanceof Error ? error.message : fallback;
+  return redactSecrets(message).slice(0, 400);
 }
 
 async function finishCulling(row: JobRow): Promise<void> {
-  if (row.auto_keyword) {
-    if (!photoKeyworderConfigured()) {
-      updateJob(row.id, {
-        status: "done",
-        keywordStatus: "missing_token",
-        keywordError: null,
-      });
-      return;
-    }
-    updateJob(row.id, { status: "done", keywordStatus: "running", keywordError: null });
-    await keywordKeptImages(row.id);
-    return;
-  }
   updateJob(row.id, { status: "done" });
+  if (row.auto_keyword) await keywordKeptImages(row.id);
 }
 
 export function kickJob(jobId: string): void {
@@ -86,6 +77,13 @@ async function runJob(jobId: string): Promise<void> {
   while (true) {
     const row = getJobRow(jobId);
     if (!row || row.status !== "running") return;
+    if (row.simulation) {
+      updateJob(jobId, {
+        status: "failed",
+        error: "Questo lotto non può continuare.",
+      });
+      return;
+    }
     if (row.kept_count >= row.target_count || row.attempt_count >= row.safety_cap) {
       await finishCulling(row);
       return;
@@ -98,28 +96,55 @@ async function runJob(jobId: string): Promise<void> {
       return;
     }
 
+    if (!tryDebit(1)) {
+      updateJob(jobId, { status: "failed", error: CREDIT_REQUIRED });
+      return;
+    }
+
     const imageId = crypto.randomUUID();
+    let generated = false;
     try {
-      if (row.simulation) await sleep(280);
       const model = getModel(row.model_id);
-      const raw = row.simulation
-        ? await simulateImage(slot, readBrief(row))
-        : await generateImage({
-            modelId: row.model_id,
-            prompt: slot.prompt,
-            aspectRatio: slot.generateRatio,
-            resolution: model?.resolution,
-            quality: model?.quality,
-          });
+      const raw = await generateImage({
+        modelId: row.model_id,
+        prompt: slot.prompt,
+        aspectRatio: explicitAspectRatio(slot.requestedRatio),
+        resolution: model?.resolution,
+        quality: model?.quality,
+      });
+      generated = true;
       const fitted = await fitToRatio(raw, slot.requestedRatio);
       const relative = path.join("jobs", jobId, `${imageId}.jpg`);
       const absolute = absoluteImagePath(relative);
       fs.mkdirSync(path.dirname(absolute), { recursive: true });
       fs.writeFileSync(absolute, fitted.jpeg);
 
-      const review = row.simulation
-        ? fakeVerdict(slot, readBrief(row))
-        : await reviewImage(fitted.jpeg, readBrief(row));
+      if (!tryDebit(1)) {
+        insertImage({
+          id: imageId,
+          jobId,
+          slotIndex: slot.index,
+          prompt: slot.prompt,
+          style: slot.style,
+          requestedRatio: slot.requestedRatio,
+          generateRatio: slot.requestedRatio,
+          cropped: fitted.cropped,
+          fileRel: relative,
+          verdict: "error",
+          verdictSource: "generation",
+          reason: CREDIT_REQUIRED,
+        });
+        updateJob(jobId, { status: "failed", error: CREDIT_REQUIRED });
+        return;
+      }
+
+      let review;
+      try {
+        review = await reviewImage(fitted.jpeg, readBrief(row));
+      } catch (error) {
+        refundCredit(1);
+        throw error;
+      }
 
       insertImage({
         id: imageId,
@@ -128,17 +153,18 @@ async function runJob(jobId: string): Promise<void> {
         prompt: slot.prompt,
         style: slot.style,
         requestedRatio: slot.requestedRatio,
-        generateRatio: slot.generateRatio,
+        generateRatio: slot.requestedRatio,
         cropped: fitted.cropped,
         fileRel: relative,
         verdict: review.verdict,
         verdictSource: "qa",
-        reason: review.reason,
+        reason: redactSecrets(review.reason),
       });
       consecutiveErrors = 0;
     } catch (error) {
+      if (!generated) refundCredit(1);
       consecutiveErrors += 1;
-      const message = error instanceof Error ? error.message : "Generazione fallita";
+      const message = clientError(error, "Generazione fallita");
       insertImage({
         id: imageId,
         jobId,
@@ -146,17 +172,17 @@ async function runJob(jobId: string): Promise<void> {
         prompt: slot.prompt,
         style: slot.style,
         requestedRatio: slot.requestedRatio,
-        generateRatio: slot.generateRatio,
+        generateRatio: slot.requestedRatio,
         cropped: false,
         fileRel: null,
         verdict: "error",
         verdictSource: "generation",
-        reason: message.slice(0, 400),
+        reason: message,
       });
       if (consecutiveErrors >= 3) {
         updateJob(jobId, {
           status: "failed",
-          error: message.slice(0, 400),
+          error: message,
         });
         return;
       }
@@ -172,16 +198,28 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
     const row = getJobRow(jobId);
     if (!row) return;
     if (!photoKeyworderConfigured()) {
+      console.error("keywording refused: provider is not configured");
       updateJob(jobId, {
-        keywordStatus: "missing_token",
-        keywordError: null,
+        keywordStatus: "failed",
+        keywordError: "Keywording non disponibile sul server.",
+      });
+      return;
+    }
+
+    const brief = readBrief(row);
+    const images = listImages(jobId).filter((image) => image.verdict === "keep");
+    const pending = images.filter(
+      (image) => !(image.title && image.keywords && image.keywords.length > 0),
+    );
+    if (pending.length > 0 && getBalance() < 1) {
+      updateJob(jobId, {
+        keywordStatus: "failed",
+        keywordError: CREDIT_REQUIRED,
       });
       return;
     }
 
     updateJob(jobId, { keywordStatus: "running", keywordError: null });
-    const brief = readBrief(row);
-    const images = listImages(jobId).filter((image) => image.verdict === "keep");
     let ok = 0;
     let failed = 0;
     let lastError = "";
@@ -198,6 +236,11 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
         lastError = "File mancante";
         continue;
       }
+      if (!tryDebit(1)) {
+        failed += 1;
+        lastError = CREDIT_REQUIRED;
+        break;
+      }
       const absolute = absoluteImagePath(stored.file_rel);
       try {
         const jpeg = fs.readFileSync(absolute);
@@ -211,8 +254,9 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
         if (meta.creditsLeft != null) credits = meta.creditsLeft;
         ok += 1;
       } catch (error) {
+        refundCredit(1);
         failed += 1;
-        lastError = error instanceof Error ? error.message : "Keywording fallito";
+        lastError = clientError(error, "Keywording fallito");
       }
     }
 
@@ -236,7 +280,7 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
 
     updateJob(jobId, {
       keywordStatus: ok > 0 ? "partial" : "failed",
-      keywordError: lastError.slice(0, 400),
+      keywordError: redactSecrets(lastError).slice(0, 400),
       keywordCredits: credits,
     });
   } finally {

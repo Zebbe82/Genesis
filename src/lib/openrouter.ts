@@ -1,4 +1,6 @@
 import { CHAT_MODEL } from "./models";
+import { redactSecrets } from "./redact";
+import { explicitAspectRatio } from "./ratios";
 
 const API = "https://openrouter.ai/api/v1";
 
@@ -13,7 +15,7 @@ export function openRouterConfigured(): boolean {
 
 function headers(): HeadersInit {
   const key = openRouterKey();
-  if (!key) throw new Error("Manca OPENROUTER_API_KEY");
+  if (!key) throw new Error("Generazione non disponibile sul server.");
   return {
     Authorization: `Bearer ${key}`,
     "Content-Type": "application/json",
@@ -64,17 +66,15 @@ export async function chatText(options: {
   });
 
   if (!response.ok) {
-    const detail = await response.text();
-    throw new Error(
-      `OpenRouter chat ${response.status}: ${detail.slice(0, 400)}`,
-    );
+    const detail = redactSecrets(await response.text());
+    throw new Error(`Lettura modello ${response.status}: ${detail.slice(0, 300)}`);
   }
 
   const payload = (await response.json()) as {
     error?: { message?: string };
     choices?: { message?: { content?: string | null } }[];
   };
-  if (payload.error?.message) throw new Error(payload.error.message);
+  if (payload.error?.message) throw new Error(redactSecrets(payload.error.message));
   const content = payload.choices?.[0]?.message?.content;
   if (!content?.trim()) throw new Error("OpenRouter ha risposto vuoto");
   return content;
@@ -87,14 +87,17 @@ export async function generateImage(options: {
   resolution?: string;
   quality?: string;
 }): Promise<Buffer> {
+  const aspectRatio = explicitAspectRatio(options.aspectRatio);
   const body: Record<string, unknown> = {
     model: options.modelId,
     prompt: options.prompt,
-    aspect_ratio: options.aspectRatio,
+    aspect_ratio: aspectRatio,
     n: 1,
   };
   if (options.resolution) body.resolution = options.resolution;
-  if (options.quality) body.quality = options.quality;
+  if (options.quality && options.quality.toLowerCase() !== "auto") {
+    body.quality = options.quality;
+  }
 
   const response = await fetch(`${API}/images`, {
     method: "POST",
@@ -104,17 +107,15 @@ export async function generateImage(options: {
   });
 
   if (!response.ok) {
-    const detail = await response.text();
-    throw new Error(
-      `OpenRouter immagini ${response.status}: ${detail.slice(0, 500)}`,
-    );
+    const detail = redactSecrets(await response.text());
+    throw new Error(`Generazione ${response.status}: ${detail.slice(0, 300)}`);
   }
 
   const payload = (await response.json()) as {
     error?: { message?: string };
     data?: { b64_json?: string; url?: string }[];
   };
-  if (payload.error?.message) throw new Error(payload.error.message);
+  if (payload.error?.message) throw new Error(redactSecrets(payload.error.message));
   const item = payload.data?.[0];
   if (item?.b64_json) return Buffer.from(item.b64_json, "base64");
   if (item?.url) {

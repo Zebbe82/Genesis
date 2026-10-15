@@ -17,7 +17,7 @@ export function JobView({ id }: { id: string }) {
   const [job, setJob] = useState<JobView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [keywording, setKeywording] = useState(false);
-  const [missingHint, setMissingHint] = useState(false);
+  const [credit, setCredit] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     const response = await fetch(`/api/jobs/${id}`, { cache: "no-store" });
@@ -32,7 +32,6 @@ export function JobView({ id }: { id: string }) {
     const payload = (await response.json()) as JobView;
     setJob(payload);
     setError(null);
-    if (payload.keywordStatus === "missing_token") setMissingHint(true);
     return payload;
   }, [id]);
 
@@ -49,6 +48,12 @@ export function JobView({ id }: { id: string }) {
     }
 
     void tick();
+    void fetch("/api/status", { cache: "no-store" })
+      .then((response) => response.json())
+      .then((payload: { credit?: number }) => {
+        if (!stop && typeof payload.credit === "number") setCredit(payload.credit);
+      })
+      .catch(() => undefined);
     return () => {
       stop = true;
       if (timer) clearTimeout(timer);
@@ -75,7 +80,11 @@ export function JobView({ id }: { id: string }) {
         return;
       }
       setJob(payload);
-      if (payload.keywordStatus === "missing_token") setMissingHint(true);
+      const status = await fetch("/api/status", { cache: "no-store" });
+      if (status.ok) {
+        const body = (await status.json()) as { credit?: number };
+        if (typeof body.credit === "number") setCredit(body.credit);
+      }
     } catch {
       setError("Keywording non partito.");
     } finally {
@@ -93,7 +102,7 @@ export function JobView({ id }: { id: string }) {
   const percent = Math.min(100, Math.round((job.keptCount / Math.max(1, job.targetCount)) * 100));
   const kept = job.images.filter((image) => image.verdict === "keep");
   const hasKeywords = kept.some((image) => image.keywords && image.keywords.length > 0);
-  const tokenMissing = missingHint || job.keywordStatus === "missing_token";
+  const unpaid = credit === 0;
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-8 sm:px-6">
@@ -133,12 +142,13 @@ export function JobView({ id }: { id: string }) {
 
       <section className="flex flex-col gap-3 rounded-xl bg-secondary/60 p-4">
         <h2 className="font-heading text-xl">PhotoKeyworder</h2>
-        {tokenMissing ? (
+        {unpaid ? (
           <p className="text-sm leading-6">
-            Manca <span className="font-medium">PHOTOKEYWORDER_API_TOKEN</span>.
-            Senza token non mando nulla a PhotoKeyworder. Generazione e cernita
-            non si fermano.
+            Credito sul server: 0. Senza credito il server non manda le tenute.
           </p>
+        ) : null}
+        {job.keywordStatus === "missing_token" ? (
+          <p className="text-sm leading-6">Keywording non disponibile sul server.</p>
         ) : null}
         {job.keywordStatus === "running" || keywording ? (
           <p className="text-sm">Sto scrivendo titoli, descrizioni e parole chiave…</p>
@@ -160,7 +170,13 @@ export function JobView({ id }: { id: string }) {
             id="keyword-button"
             type="button"
             className="h-10"
-            disabled={job.status === "running" || keywording || job.keywordStatus === "running" || kept.length === 0}
+            disabled={
+              job.status === "running" ||
+              keywording ||
+              job.keywordStatus === "running" ||
+              kept.length === 0 ||
+              unpaid
+            }
             onClick={() => void keyword()}
           >
             {hasKeywords ? "Completa il keywording" : "Manda le tenute a PhotoKeyworder"}

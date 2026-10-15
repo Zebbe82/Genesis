@@ -1,8 +1,10 @@
 import { briefIssues } from "@/lib/brief";
+import { CREDIT_REQUIRED, getBalance } from "@/lib/credit";
 import { createJob, listJobSummaries } from "@/lib/db";
 import { MAX_TARGET, SAFETY_MULTIPLIER, getModel } from "@/lib/models";
 import { chatText, extractJson, openRouterConfigured } from "@/lib/openrouter";
 import { buildPlan, localAxes, type Axes } from "@/lib/planner";
+import { redactSecrets } from "@/lib/redact";
 import { kickJob } from "@/lib/runner";
 import type { Brief } from "@/lib/types";
 
@@ -34,7 +36,7 @@ function asBrief(value: unknown): Brief | null {
 }
 
 async function axesFor(brief: Brief): Promise<Axes | undefined> {
-  if (!openRouterConfigured()) return undefined;
+  if (getBalance() < 1 || !openRouterConfigured()) return undefined;
   try {
     const text = await chatText({
       system: `Return JSON only with diverse English microstock coverage axes:
@@ -59,7 +61,8 @@ Stay on the theme. Do not ask for text in the image. Avoid hand close-ups. When 
         : localAxes(brief.themeEn).lights,
     };
   } catch (error) {
-    console.warn("prompt planner fallback", error);
+    const message = error instanceof Error ? error.message : "planner";
+    console.warn("prompt planner fallback", redactSecrets(message));
     return undefined;
   }
 }
@@ -90,6 +93,22 @@ export async function POST(request: Request) {
   if (issues.length > 0) {
     return Response.json({ error: issues[0] }, { status: 400 });
   }
+  if (brief.ratios.some((item) => item.ratio.trim().toLowerCase() === "auto")) {
+    return Response.json(
+      { error: "Il formato è quello che hai scelto. Non si usa auto." },
+      { status: 400 },
+    );
+  }
+  if (getBalance() < 1) {
+    return Response.json({ error: CREDIT_REQUIRED }, { status: 402 });
+  }
+  if (!openRouterConfigured()) {
+    console.error("generation refused: image provider is not configured");
+    return Response.json(
+      { error: "Generazione non disponibile sul server." },
+      { status: 503 },
+    );
+  }
 
   const safetyCap = targetCount * SAFETY_MULTIPLIER;
   const axes = await axesFor(brief);
@@ -103,7 +122,7 @@ export async function POST(request: Request) {
     modelId: model.id,
     autoKeyword: Boolean(body?.autoKeyword),
     safetyCap,
-    simulation: !openRouterConfigured(),
+    simulation: false,
     plan,
   });
   kickJob(id);

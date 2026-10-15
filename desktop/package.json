@@ -1,0 +1,60 @@
+{
+  "name": "lotto-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Desktop window for the Lotto server. It does not contain API keys or credit.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "node write-server-url.js && electron-builder --win portable --win nsis --mac dmg --mac zip",
+    "dist:win": "node write-server-url.js && electron-builder --win portable --win nsis",
+    "dist:mac": "node write-server-url.js && electron-builder --mac dmg --mac zip"
+  },
+  "devDependencies": {
+    "electron": "^35.7.5",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "app.lotto.desktop",
+    "productName": "Lotto",
+    "asar": true,
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "server-url.json",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        },
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "mac": {
+      "category": "public.app-category.photography",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["arm64", "x64"]
+        },
+        {
+          "target": "zip",
+          "arch": ["arm64", "x64"]
+        }
+      ]
+    }
+  }
+}

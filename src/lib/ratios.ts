@@ -19,6 +19,14 @@ export function isRatio(value: string): boolean {
   return width >= 1 && height >= 1;
 }
 
+export function explicitAspectRatio(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.toLowerCase() === "auto") {
+    throw new Error("Il formato deve essere quello scelto, non auto.");
+  }
+  return normalizeRatio(trimmed);
+}
+
 export function normalizeRatio(value: string): string {
   const match = /^(\d{1,3}):(\d{1,3})$/.exec(value.trim());
   if (!match) {
