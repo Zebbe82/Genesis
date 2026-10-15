@@ -1,0 +1,156 @@
+import sharp from "sharp";
+
+/**
+ * PhotoKeyworder image keywording client.
+ * Contract: https://api.photokeyworder.ai/docs/
+ * POST https://api.photokeyworder.ai/v1/images/
+ * Authorization: Bearer PHOTOKEYWORDER_API_TOKEN
+ * multipart/form-data, either `url` or base64 `data` + `mime_type`.
+ *
+ * The public contract has no upscaler field and no language field.
+ * Stock defaults below ask for a short English-style title, a medium
+ * description, compound keywords, and no brand names. The published
+ * examples return English metadata.
+ */
+
+const ENDPOINT = "https://api.photokeyworder.ai/v1/images/";
+
+export type PhotoKeyworderMetadata = {
+  title: string;
+  description: string;
+  keywords: string[];
+  creditsLeft: number | null;
+  generationId: string | null;
+};
+
+export class PhotoKeyworderError extends Error {
+  status: number;
+  errorCode?: number;
+
+  constructor(message: string, status: number, errorCode?: number) {
+    super(message);
+    this.name = "PhotoKeyworderError";
+    this.status = status;
+    this.errorCode = errorCode;
+  }
+}
+
+export function photoKeyworderToken(): string | null {
+  const token = process.env.PHOTOKEYWORDER_API_TOKEN?.trim();
+  return token ? token : null;
+}
+
+export function photoKeyworderConfigured(): boolean {
+  return photoKeyworderToken() != null;
+}
+
+async function uploadJpeg(jpeg: Buffer): Promise<Buffer> {
+  const meta = await sharp(jpeg, { failOn: "none" }).metadata();
+  const width = meta.width ?? 0;
+  const height = meta.height ?? 0;
+  const longEdge = Math.max(width, height);
+  let pipeline = sharp(jpeg, { failOn: "none" });
+  if (longEdge > 1500) {
+    pipeline = pipeline.resize({
+      width: width >= height ? 1500 : undefined,
+      height: height > width ? 1500 : undefined,
+      fit: "inside",
+    });
+  }
+
+  let quality = 82;
+  let output = await pipeline.jpeg({ quality }).toBuffer();
+  while (output.length > 1_000_000 && quality > 52) {
+    quality -= 8;
+    output = await sharp(output).jpeg({ quality }).toBuffer();
+  }
+  if (output.length > 20 * 1024 * 1024) {
+    throw new PhotoKeyworderError("Immagine oltre il limite di 20 MB", 413);
+  }
+  return output;
+}
+
+function keywordList(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.map((item) => String(item).trim()).filter(Boolean);
+  }
+  if (typeof value === "string") {
+    return value
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+export async function keywordImage(input: {
+  jpeg: Buffer;
+  filename: string;
+  suggestion?: string;
+}): Promise<PhotoKeyworderMetadata> {
+  const token = photoKeyworderToken();
+  if (!token) {
+    throw new PhotoKeyworderError("Manca PHOTOKEYWORDER_API_TOKEN", 401);
+  }
+
+  const prepared = await uploadJpeg(input.jpeg);
+  const form = new FormData();
+  form.append("data", prepared.toString("base64"));
+  form.append("mime_type", "image/jpeg");
+  form.append("filename", input.filename);
+  if (input.suggestion?.trim()) {
+    form.append("suggestion", input.suggestion.trim().slice(0, 400));
+  }
+  form.append("min_keywords", "25");
+  form.append("max_keywords", "45");
+  form.append("desc_length", "1");
+  form.append("title_mode", "0");
+  form.append("disambiguate", "0");
+  form.append("compound_keywords", "1");
+  form.append("gps", "0");
+  form.append("avoid_brands", "1");
+  form.append("lowercase", "0");
+  form.append("convert_special_chars", "0");
+
+  const response = await fetch(ENDPOINT, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+    signal: AbortSignal.timeout(90_000),
+  });
+
+  const payload = (await response.json().catch(() => null)) as {
+    success?: boolean;
+    title?: string;
+    description?: string;
+    keywords?: unknown;
+    credits_left?: number;
+    generation_id?: string;
+    error?: string;
+    error_code?: number;
+  } | null;
+
+  if (!response.ok || !payload || payload.success === false) {
+    throw new PhotoKeyworderError(
+      payload?.error || `PhotoKeyworder ha risposto ${response.status}`,
+      response.status,
+      payload?.error_code,
+    );
+  }
+
+  const title = payload.title?.trim() ?? "";
+  const description = payload.description?.trim() ?? "";
+  const keywords = keywordList(payload.keywords);
+  if (!title || keywords.length === 0) {
+    throw new PhotoKeyworderError("Risposta senza titolo o parole chiave", 502);
+  }
+
+  return {
+    title,
+    description: description || title,
+    keywords,
+    creditsLeft:
+      typeof payload.credits_left === "number" ? payload.credits_left : null,
+    generationId: payload.generation_id ?? null,
+  };
+}

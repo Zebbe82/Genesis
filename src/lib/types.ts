@@ -1,0 +1,92 @@
+export type Style = "photo" | "illustration";
+
+export type RatioQuota = {
+  ratio: string;
+  count: number;
+};
+
+export type Brief = {
+  themeIt: string;
+  themeEn: string;
+  photoCount: number;
+  illustrationCount: number;
+  ratios: RatioQuota[];
+  frames: boolean;
+  centralCopyspace: boolean;
+  noText: boolean;
+  notes: string[];
+};
+
+export type PlannedPrompt = {
+  index: number;
+  style: Style;
+  requestedRatio: string;
+  generateRatio: string;
+  crop: boolean;
+  far: boolean;
+  prompt: string;
+};
+
+export type JobStatus = "running" | "done" | "failed";
+
+export type KeywordStatus =
+  | "off"
+  | "missing_token"
+  | "running"
+  | "done"
+  | "partial"
+  | "failed";
+
+export type Verdict = "keep" | "reject" | "error";
+
+export type JobImage = {
+  id: string;
+  slotIndex: number;
+  prompt: string;
+  style: Style;
+  requestedRatio: string;
+  generateRatio: string;
+  cropped: boolean;
+  verdict: Verdict;
+  verdictSource: "qa" | "override" | "generation";
+  reason: string;
+  title: string | null;
+  description: string | null;
+  keywords: string[] | null;
+};
+
+export type JobView = {
+  id: string;
+  orderText: string;
+  targetCount: number;
+  brief: Brief;
+  modelId: string;
+  modelName: string;
+  autoKeyword: boolean;
+  safetyCap: number;
+  status: JobStatus;
+  keptCount: number;
+  attemptCount: number;
+  error: string | null;
+  keywordStatus: KeywordStatus;
+  keywordError: string | null;
+  keywordCredits: number | null;
+  simulation: boolean;
+  createdAt: string;
+  updatedAt: string;
+  images: JobImage[];
+};
+
+export type JobSummary = {
+  id: string;
+  orderText: string;
+  targetCount: number;
+  modelName: string;
+  status: JobStatus;
+  keptCount: number;
+  attemptCount: number;
+  safetyCap: number;
+  simulation: boolean;
+  keywordStatus: KeywordStatus;
+  createdAt: string;
+};

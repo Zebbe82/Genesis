@@ -1,0 +1,111 @@
+import { briefIssues } from "@/lib/brief";
+import { createJob, listJobSummaries } from "@/lib/db";
+import { MAX_TARGET, SAFETY_MULTIPLIER, getModel } from "@/lib/models";
+import { chatText, extractJson, openRouterConfigured } from "@/lib/openrouter";
+import { buildPlan, localAxes, type Axes } from "@/lib/planner";
+import { kickJob } from "@/lib/runner";
+import type { Brief } from "@/lib/types";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+export function GET() {
+  return Response.json({ jobs: listJobSummaries() });
+}
+
+function asBrief(value: unknown): Brief | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Brief;
+  if (!Array.isArray(record.ratios) || typeof record.themeIt !== "string") return null;
+  return {
+    themeIt: record.themeIt,
+    themeEn: record.themeEn || record.themeIt,
+    photoCount: Number(record.photoCount),
+    illustrationCount: Number(record.illustrationCount),
+    ratios: record.ratios.map((item) => ({
+      ratio: String(item.ratio),
+      count: Number(item.count),
+    })),
+    frames: Boolean(record.frames),
+    centralCopyspace: Boolean(record.centralCopyspace),
+    noText: record.noText !== false,
+    notes: Array.isArray(record.notes) ? record.notes.map((note) => String(note)) : [],
+  };
+}
+
+async function axesFor(brief: Brief): Promise<Axes | undefined> {
+  if (!openRouterConfigured()) return undefined;
+  try {
+    const text = await chatText({
+      system: `Return JSON only with diverse English microstock coverage axes:
+{"subjects":["12 concrete different subjects"],"settings":["8 settings"],"framings":["6 framings"],"lights":["6 lighting descriptions"]}
+Stay on the theme. Do not ask for text in the image. Avoid hand close-ups. When a subject includes a person, they are small, turned away, or partly out of frame.`,
+      temperature: 0.7,
+      user: `Theme: ${brief.themeEn}. Italian order theme: ${brief.themeIt}. Frames: ${brief.frames}. Empty center: ${brief.centralCopyspace}.`,
+      timeoutMs: 45_000,
+    });
+    const parsed = extractJson(text) as Partial<Axes>;
+    if (!Array.isArray(parsed.subjects) || parsed.subjects.length < 4) return undefined;
+    return {
+      subjects: parsed.subjects.map((item) => String(item)).slice(0, 16),
+      settings: Array.isArray(parsed.settings)
+        ? parsed.settings.map((item) => String(item)).slice(0, 10)
+        : localAxes(brief.themeEn).settings,
+      framings: Array.isArray(parsed.framings)
+        ? parsed.framings.map((item) => String(item)).slice(0, 8)
+        : localAxes(brief.themeEn).framings,
+      lights: Array.isArray(parsed.lights)
+        ? parsed.lights.map((item) => String(item)).slice(0, 8)
+        : localAxes(brief.themeEn).lights,
+    };
+  } catch (error) {
+    console.warn("prompt planner fallback", error);
+    return undefined;
+  }
+}
+
+export async function POST(request: Request) {
+  const body = (await request.json().catch(() => null)) as {
+    orderText?: string;
+    targetCount?: number;
+    brief?: unknown;
+    modelId?: string;
+    autoKeyword?: boolean;
+  } | null;
+
+  const orderText = body?.orderText?.trim() ?? "";
+  const targetCount = Number(body?.targetCount);
+  const brief = asBrief(body?.brief);
+  const model = getModel(body?.modelId ?? "");
+  if (orderText.length < 3 || !brief || !model) {
+    return Response.json({ error: "Ordine, lettura o modello incompleti." }, { status: 400 });
+  }
+  if (!Number.isInteger(targetCount) || targetCount < 1 || targetCount > MAX_TARGET) {
+    return Response.json(
+      { error: `Il numero di immagini buone deve essere tra 1 e ${MAX_TARGET}.` },
+      { status: 400 },
+    );
+  }
+  const issues = briefIssues(brief, targetCount);
+  if (issues.length > 0) {
+    return Response.json({ error: issues[0] }, { status: 400 });
+  }
+
+  const safetyCap = targetCount * SAFETY_MULTIPLIER;
+  const axes = await axesFor(brief);
+  const plan = buildPlan({ brief, modelId: model.id, safetyCap, axes });
+  const id = crypto.randomUUID();
+  createJob({
+    id,
+    orderText,
+    targetCount,
+    brief,
+    modelId: model.id,
+    autoKeyword: Boolean(body?.autoKeyword),
+    safetyCap,
+    simulation: !openRouterConfigured(),
+    plan,
+  });
+  kickJob(id);
+  return Response.json({ id }, { status: 201 });
+}
