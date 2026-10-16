@@ -1,6 +1,6 @@
 {
   "name": "lotto-desktop",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Lotto desktop app. Keys stay in the OS user-data folder, not in this package.",
   "main": "main.js",

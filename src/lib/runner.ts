@@ -277,6 +277,15 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
       return;
     }
 
+    if (lastError === PK_EMPTY || (credits != null && credits < 1 && ok < images.length)) {
+      updateJob(jobId, {
+        keywordStatus: ok > 0 ? "partial" : "failed",
+        keywordError: PK_EMPTY,
+        keywordCredits: credits ?? 0,
+      });
+      return;
+    }
+
     if (failed === 0) {
       updateJob(jobId, {
         keywordStatus: "done",

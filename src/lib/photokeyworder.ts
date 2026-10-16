@@ -132,11 +132,12 @@ export async function keywordImage(input: {
   } | null;
 
   if (!response.ok || !payload || payload.success === false) {
-    throw new PhotoKeyworderError(
-      redactSecrets(payload?.error || `Keywording ha risposto ${response.status}`),
-      response.status,
-      payload?.error_code,
-    );
+    const reported = payload?.error ?? "";
+    const noCredits = payload?.credits_left === 0 || /credit/i.test(reported);
+    const message = noCredits
+      ? reported || "Credito PhotoKeyworder esaurito."
+      : reported || `Keywording ha risposto ${response.status}`;
+    throw new PhotoKeyworderError(redactSecrets(message), response.status, payload?.error_code);
   }
 
   const title = payload.title?.trim() ?? "";
