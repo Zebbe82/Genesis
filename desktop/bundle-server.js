@@ -1,19 +1,144 @@
-const { spawnSync } = require("node:child_process");
+const { execFileSync, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
 const desktop = __dirname;
 const root = path.resolve(desktop, "..");
-const bundle = path.join(desktop, "server-bundle");
+// Nest the server so electron-builder does not drop a top-level node_modules.
+const bundle = path.join(desktop, "server-bundle", "app");
+const nodeRuntime = path.join(desktop, "node-runtime");
+const nodeVersion = process.version; // win node.exe must match the ABI we develop with
+
+function buildEnv() {
+  const env = { ...process.env };
+  delete env.OPENROUTER_API_KEY;
+  delete env.PHOTOKEYWORDER_API_TOKEN;
+  delete env.LOTTO_SERVER_URL;
+  return env;
+}
+
+function findNodeModules(dir, hits = [], depth = 0) {
+  if (depth > 5) return hits;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return hits;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    if (entry.name === "node_modules") {
+      const modules = path.join(dir, "node_modules");
+      const sharpPkg = path.join(modules, "sharp", "package.json");
+      if (fs.existsSync(sharpPkg)) hits.push(modules);
+      continue;
+    }
+    if (entry.name === ".next" || entry.name === "cache") continue;
+    findNodeModules(path.join(dir, entry.name), hits, depth + 1);
+  }
+  return hits;
+}
+
+function installPacked(spec, destination) {
+  const tmp = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lotto-pack-"));
+  const output = execFileSync("npm", ["pack", spec, "--pack-destination", tmp], {
+    encoding: "utf8",
+  }).trim();
+  const tarball = path.join(tmp, output.split("\n").pop());
+  const extract = path.join(tmp, "extract");
+  fs.mkdirSync(extract);
+  execFileSync("tar", ["-xzf", tarball, "-C", extract]);
+  fs.rmSync(destination, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  fs.renameSync(path.join(extract, "package"), destination);
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+function addWindowsNatives() {
+  const modulesDirs = findNodeModules(bundle);
+  if (modulesDirs.length === 0) {
+    console.error("Standalone bundle has no sharp install. Refusing to pack a server that cannot crop.");
+    process.exit(1);
+  }
+  for (const modules of modulesDirs) {
+    installPacked("@img/sharp-win32-x64@0.35.5", path.join(modules, "@img", "sharp-win32-x64"));
+    installPacked("exiftool-vendored.exe@13.59.3", path.join(modules, "exiftool-vendored.exe"));
+    if (!fs.existsSync(path.join(modules, "exiftool-vendored", "package.json"))) {
+      console.error("Standalone bundle is missing exiftool-vendored.");
+      process.exit(1);
+    }
+    const img = path.join(modules, "@img");
+    if (!fs.existsSync(img)) continue;
+    for (const name of fs.readdirSync(img)) {
+      if (name.startsWith("sharp-linux") || name.startsWith("sharp-libvips-linux")) {
+        fs.rmSync(path.join(img, name), { recursive: true, force: true });
+      }
+    }
+  }
+}
+
+function downloadWindowsNode() {
+  fs.mkdirSync(nodeRuntime, { recursive: true });
+  const dest = path.join(nodeRuntime, "node.exe");
+  const url = `https://nodejs.org/dist/${nodeVersion}/win-x64/node.exe`;
+  console.log("Downloading", url);
+  execFileSync("curl", ["-fL", "--retry", "3", "-o", dest, url], { stdio: "inherit" });
+  const size = fs.statSync(dest).size;
+  if (size < 1_000_000) {
+    console.error("Windows node.exe download looks truncated.");
+    process.exit(1);
+  }
+}
+
+function pruneBundle() {
+  fs.rmSync(path.join(bundle, "data"), { recursive: true, force: true });
+  fs.rmSync(path.join(bundle, "agent-tools"), { recursive: true, force: true });
+  fs.rmSync(path.join(bundle, "desktop"), { recursive: true, force: true });
+}
+
+function assertNoSecrets() {
+  const needles = ["sk-or-v1-", "LOTTO_SERVER_URL=http", "http://127.0.0.1:4317"];
+  function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      if (!/\.(js|json|html)$/.test(entry.name)) continue;
+      const stat = fs.statSync(full);
+      if (stat.size > 2_000_000) continue;
+      const text = fs.readFileSync(full, "utf8");
+      for (const needle of needles) {
+        if (text.includes(needle)) {
+          console.error(
+            "Refusing to pack a server bundle that contains",
+            needle,
+            "in",
+            path.relative(bundle, full),
+          );
+          process.exit(1);
+        }
+      }
+    }
+  }
+  walk(bundle);
+}
 
 const build = spawnSync("npx", ["next", "build"], {
   cwd: root,
   stdio: "inherit",
-  shell: process.platform === "win32",
+  env: buildEnv(),
+  shell: false,
 });
 if (build.status !== 0) process.exit(build.status ?? 1);
 
 const standalone = path.join(root, ".next", "standalone");
+if (!fs.existsSync(path.join(standalone, "server.js"))) {
+  console.error("next build did not produce .next/standalone/server.js");
+  process.exit(1);
+}
+
 fs.rmSync(bundle, { recursive: true, force: true });
 fs.cpSync(standalone, bundle, { recursive: true });
 fs.cpSync(path.join(root, ".next", "static"), path.join(bundle, ".next", "static"), {
@@ -23,4 +148,10 @@ const publicDir = path.join(root, "public");
 if (fs.existsSync(publicDir)) {
   fs.cpSync(publicDir, path.join(bundle, "public"), { recursive: true });
 }
+
+addWindowsNatives();
+downloadWindowsNode();
+pruneBundle();
+assertNoSecrets();
 console.log("Local server bundled in desktop/server-bundle");
+console.log("Windows node.exe in desktop/node-runtime/node.exe");

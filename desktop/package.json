@@ -9,6 +9,7 @@
     "bundle": "node bundle-server.js",
     "dist": "node bundle-server.js && electron-builder --win portable --win nsis --mac dmg --mac zip",
     "dist:win": "node bundle-server.js && electron-builder --win portable --win nsis",
+    "dist:win:portable": "node bundle-server.js && electron-builder --win portable --x64",
     "dist:mac": "node bundle-server.js && electron-builder --mac dmg --mac zip"
   },
   "devDependencies": {
@@ -30,8 +31,15 @@
       {
         "from": "server-bundle",
         "to": "server"
+      },
+      {
+        "from": "node-runtime",
+        "to": "node"
       }
     ],
+    "portable": {
+      "artifactName": "Lotto-${version}-win-portable.exe"
+    },
     "win": {
       "target": [
         {

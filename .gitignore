@@ -22,6 +22,7 @@ desktop/node_modules/
 /build
 desktop/dist/
 desktop/server-bundle/
+desktop/node-runtime/
 desktop/server-url.json
 secrets.json
 

@@ -42,7 +42,7 @@ function localEnv(port) {
 function startServer(port) {
   const env = localEnv(port);
   if (app.isPackaged) {
-    const serverDir = path.join(process.resourcesPath, "server");
+    const serverDir = path.join(process.resourcesPath, "server", "app");
     const entry = path.join(serverDir, "server.js");
     if (!fs.existsSync(entry)) return null;
     const nodeName = process.platform === "win32" ? "node.exe" : "node";

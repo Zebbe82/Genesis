@@ -19,7 +19,7 @@ function headers(): HeadersInit {
   return {
     Authorization: `Bearer ${key}`,
     "Content-Type": "application/json",
-    "HTTP-Referer": "http://127.0.0.1:4317",
+    "HTTP-Referer": "http://127.0.0.1",
     "X-Title": "Lotto",
   };
 }
