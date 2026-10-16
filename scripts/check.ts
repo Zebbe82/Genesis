@@ -6,8 +6,10 @@ import { exiftool } from "exiftool-vendored";
 import { parseOrderLocally, constraintSentences } from "../src/lib/brief";
 import { buildPlan } from "../src/lib/planner";
 import { fitToRatio } from "../src/lib/crop";
-import { getBalance, grantCredit, refundCredit, tryDebit } from "../src/lib/credit";
+import { imageProvider, imageProviders } from "../src/lib/providers";
 import { previewRatio } from "../src/lib/models";
+import { redactSecrets } from "../src/lib/redact";
+import { saveSecrets, secretStatus } from "../src/lib/secrets";
 import { explicitAspectRatio } from "../src/lib/ratios";
 import { simulateImage } from "../src/lib/simulate";
 import { writeStockMetadata } from "../src/lib/metadata";
@@ -88,18 +90,39 @@ assert.match(framed, /central third empty/);
 assert.match(framed, /center-cropped to 32:9/);
 
 async function main() {
-  process.env.LOTTO_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "lotto-credit-"));
-  assert.equal(getBalance(), 0);
-  assert.equal(tryDebit(1), false);
-  assert.equal(getBalance(), 0);
-  assert.equal(grantCredit(2), 2);
-  assert.equal(tryDebit(1), true);
-  assert.equal(getBalance(), 1);
-  refundCredit(1);
-  assert.equal(getBalance(), 2);
-  assert.equal(tryDebit(1), true);
-  assert.equal(tryDebit(1), true);
-  assert.equal(tryDebit(1), false);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lotto-secrets-"));
+  process.env.LOTTO_DATA_DIR = dir;
+  process.env.LOTTO_SECRETS_PATH = path.join(dir, "secrets.json");
+  delete process.env.OPENROUTER_API_KEY;
+  delete process.env.PHOTOKEYWORDER_API_TOKEN;
+
+  assert.equal(imageProviders().length, 1);
+  assert.equal(imageProviders()[0]?.id, "openrouter");
+  assert.equal(imageProviders()[0]?.secretField, "openrouter");
+  assert.equal(imageProviders()[0]?.models.length, 3);
+  await assert.rejects(() =>
+    imageProvider().generate({
+      modelId: "black-forest-labs/flux-3-image",
+      prompt: "a quiet market stall",
+      aspectRatio: "auto",
+    }),
+  );
+
+  const status = saveSecrets({
+    openrouter: "sk-or-test-secret",
+    photokeyworder: "pk-test-secret",
+  });
+  assert.equal(status.openrouter, true);
+  assert.equal(status.photokeyworder, true);
+  assert.equal(secretStatus().openrouter, true);
+  assert.equal(process.env.OPENROUTER_API_KEY, "sk-or-test-secret");
+  const redacted = redactSecrets("failed sk-or-test-secret and pk-test-secret");
+  assert.equal(redacted.includes("sk-or-test-secret"), false);
+  assert.equal(redacted.includes("pk-test-secret"), false);
+  const storedSecrets = fs.readFileSync(process.env.LOTTO_SECRETS_PATH, "utf8");
+  assert.match(storedSecrets, /sk-or-test-secret/);
+  delete process.env.OPENROUTER_API_KEY;
+  delete process.env.PHOTOKEYWORDER_API_TOKEN;
 
   const slot = plan.find((item) => item.requestedRatio === "32:9");
   assert.ok(slot);

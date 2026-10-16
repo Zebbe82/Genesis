@@ -1,34 +1,34 @@
 # Lotto
 
-Desktop app for unattended microstock batches. The Windows and Mac app is a window. It sends the order and shows the images. OpenRouter and PhotoKeyworder are called only by the server Luca runs.
+Desktop app for unattended microstock batches. The app runs on the user's computer. There is no central server and no credit ledger.
 
 The interface is Italian. Titles, descriptions, keywords, and generation prompts are English.
 
-People who use the app do not install git, npm, or a terminal, and they never enter API keys. Reinstalling the app does not add credit.
+On first launch the user pastes two keys. They are saved in the OS user-data folder (`secrets.json`, mode 0600) and are not shown again. They are not compiled into the app.
 
-## Server
+1. OpenRouter key. It pays for image generation and for culling.
+2. PhotoKeyworder token. Keywording is mandatory. A batch will not start without it, and the ZIP and CSV stay blocked until every kept image is keyworded.
 
-The Next.js server holds the keys and the credit balance. Keys stay in the server environment. They are not compiled into the desktop app.
+Before a batch starts, Lotto checks that PhotoKeyworder credits are at least the number of images to keep. Culling happens first. Only the kept images are sent to PhotoKeyworder. If PhotoKeyworder credit runs out mid-batch, already keyworded keeps stay on disk and the rest are not discarded.
+
+## Develop
 
 ```bash
 npm install
-cp .env.example .env.local
 npm run dev
 ```
 
-The dev server listens on `0.0.0.0:4317`. There is no login. Do not expose this process to a public network.
+The dev server listens on `0.0.0.0:4317`. For a normal desktop run, keys come from the on-screen form, not from the environment. `.env.local` is only a convenience while developing.
 
-Jobs, the SQLite database, and the credit balance live in `data/` (`data/lotto.db`). That folder is gitignored. The account starts at zero. Generation, each culling call, and each PhotoKeyworder image take one credit and are refused at zero. Nothing in the desktop app can raise the balance.
+Jobs and the SQLite database live in `data/` (`data/lotto.db`), or in `LOTTO_DATA_DIR` when the desktop shell sets it. That folder is gitignored.
 
-On the server, add credit with:
+## Image providers
 
-```bash
-npx tsx scripts/grant-credit.ts 100
-```
+Image generation goes through `src/lib/providers`. OpenRouter is the only provider. Adding another one later means a new module in that folder, one entry in `catalog.ts`, and one more field in `src/lib/secret-fields.ts`. Prompts, aspect ratio, culling, and PhotoKeyworder stay as they are. Culling keeps using the OpenRouter key.
 
-There is no payment form in this version.
+The aspect ratio sent to the provider is the ratio the user chose, such as `3:2` or `32:9`. Lotto never sends `auto`. If the file comes back a different shape, it is center-cropped to the chosen ratio.
 
-Image generation uses OpenRouter (`POST https://openrouter.ai/api/v1/images`). The `aspect_ratio` sent is the ratio the user chose, such as `3:2` or `32:9`. The server never sends `auto`. If the file comes back a different shape, it is center-cropped to the chosen ratio. Parsing, prompt planning, and vision QA use `google/gemini-2.5-flash`. One image model per job.
+Culling prefers `x-ai/grok-4-fast` with reasoning disabled, and falls back to `google/gemini-2.5-flash`. The preview is resized to a long edge of about 1024 pixels. Parsing and prompt planning use `google/gemini-2.5-flash`.
 
 | Role | Name | Id |
 | --- | --- | --- |
@@ -36,20 +36,23 @@ Image generation uses OpenRouter (`POST https://openrouter.ai/api/v1/images`). T
 | Illustration | Recraft V4.1 Pro | `recraft/recraft-v4.1-pro` |
 | Frames and copyspace | GPT Image 2.5 Sunburst | `openai/gpt-image-2.5-sunburst` |
 
-PhotoKeyworder is `POST https://api.photokeyworder.ai/v1/images/` (https://api.photokeyworder.ai/docs/). Defaults: short title, medium description, compound keywords, brands avoided. The contract has no upscaler field. Metadata is written into the JPEG as IPTC/XMP. A CSV is available after keywording. The ZIP of kept images is available either way.
+PhotoKeyworder is `POST https://api.photokeyworder.ai/v1/images/` (https://api.photokeyworder.ai/docs/). Defaults: short title, medium description, compound keywords, brands avoided. Metadata is written into the JPEG as IPTC/XMP.
 
 ## Desktop
 
-The shell is Electron, in `desktop/`. The same build config lists a Windows portable exe and an NSIS installer, plus macOS dmg and zip. The packaged files are the window only: no server, no keys, no credit counter.
+The shell is Electron, in `desktop/`. It starts the local Next server, points the window at `127.0.0.1`, and stores keys under the OS user-data directory. Normal use does not set `LOTTO_SERVER_URL`.
 
-On Windows, from `desktop`:
-
-```bat
+```bash
 npm install
-set LOTTO_SERVER_URL=https://your-lotto-server
-npm run dist:win
+npm install --prefix desktop
+npm run desktop
 ```
 
-`LOTTO_SERVER_URL` is the public address of the server, not a key. The installer and the portable exe are written to `desktop\dist`.
+Windows portable exe and NSIS installer, and macOS dmg and zip:
 
-On a Mac, `npm run dist:mac` in `desktop` builds the macOS dmg and zip from that same config.
+```bash
+npm run dist:win
+npm run dist:mac
+```
+
+Run those from `desktop/` after `npm install`. The build bundles the local server. It does not embed keys. On Linux, the NSIS installer needs Wine; the portable exe builds without it. macOS packages are built on a Mac.

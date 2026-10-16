@@ -1,55 +1,111 @@
 const { app, BrowserWindow, shell } = require("electron");
+const { spawn } = require("node:child_process");
 const fs = require("node:fs");
+const net = require("node:net");
 const path = require("node:path");
 
-function parseServerUrl(value) {
-  if (!value) return "";
-  try {
-    const parsed = new URL(value.trim());
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
-    if (parsed.username || parsed.password) return "";
-    return parsed.href;
-  } catch {
-    return "";
+const repoRoot = path.resolve(__dirname, "..");
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const address = probe.address();
+      const port = address && typeof address === "object" ? address.port : 0;
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+function scrub(chunk) {
+  const text = String(chunk);
+  if (/sk-or-|OPENROUTER_API_KEY|PHOTOKEYWORDER_API_TOKEN|Bearer /i.test(text)) return;
+  process.stdout.write(text);
+}
+
+function localEnv(port) {
+  const userData = app.getPath("userData");
+  const dataDir = path.join(userData, "data");
+  fs.mkdirSync(dataDir, { recursive: true });
+  const env = { ...process.env };
+  delete env.OPENROUTER_API_KEY;
+  delete env.PHOTOKEYWORDER_API_TOKEN;
+  delete env.LOTTO_SERVER_URL;
+  env.LOTTO_SECRETS_PATH = path.join(userData, "secrets.json");
+  env.LOTTO_DATA_DIR = dataDir;
+  env.HOSTNAME = "127.0.0.1";
+  env.PORT = String(port);
+  return env;
+}
+
+function startServer(port) {
+  const env = localEnv(port);
+  if (app.isPackaged) {
+    const serverDir = path.join(process.resourcesPath, "server");
+    const entry = path.join(serverDir, "server.js");
+    if (!fs.existsSync(entry)) return null;
+    const nodeName = process.platform === "win32" ? "node.exe" : "node";
+    const bundled = path.join(process.resourcesPath, "node", nodeName);
+    const nodeBin = fs.existsSync(bundled) ? bundled : "node";
+    return spawn(nodeBin, [entry], {
+      cwd: serverDir,
+      env,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
   }
+  return spawn(
+    "node",
+    ["node_modules/next/dist/bin/next", "dev", "-H", "127.0.0.1", "-p", String(port)],
+    {
+      cwd: repoRoot,
+      env,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
 }
 
-function readPackagedUrl() {
-  try {
-    const file = path.join(__dirname, "server-url.json");
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-    return parseServerUrl(typeof parsed.url === "string" ? parsed.url : "");
-  } catch {
-    return "";
-  }
+function waitForServer(port, child) {
+  const deadline = Date.now() + 90_000;
+  return new Promise((resolve, reject) => {
+    const tick = () => {
+      if (child.exitCode != null) {
+        reject(new Error("Il server locale si è chiuso."));
+        return;
+      }
+      const request = require("node:http").get(`http://127.0.0.1:${port}/`, (response) => {
+        response.resume();
+        resolve();
+      });
+      request.on("error", () => {
+        if (Date.now() > deadline) reject(new Error("Il server locale non risponde."));
+        else setTimeout(tick, 400);
+      });
+    };
+    tick();
+  });
 }
 
-function serverUrl() {
-  if (app.isPackaged) return readPackagedUrl();
-  return parseServerUrl(process.env.LOTTO_SERVER_URL) || "http://127.0.0.1:4317/";
-}
-
-function missingHtml() {
+function failureHtml(message) {
   const html = `<!doctype html>
 <html lang="it">
-<head>
-  <meta charset="utf-8" />
-  <title>Lotto</title>
-  <style>
-    body { font-family: "Segoe UI", sans-serif; margin: 48px; color: #2b241c; background: #f6f1e8; }
-    h1 { font-weight: 500; }
-  </style>
-</head>
+<head><meta charset="utf-8" /><title>Lotto</title>
+<style>
+  body { font-family: "Segoe UI", sans-serif; margin: 48px; color: #2b241c; background: #f6f1e8; }
+  h1 { font-weight: 500; }
+</style></head>
 <body>
-  <h1>Manca l'indirizzo del server</h1>
-  <p>Questa finestra apre il server di Lotto. La build non ha un indirizzo http o https.</p>
-</body>
-</html>`;
+  <h1>Lotto non è partito</h1>
+  <p>${message}</p>
+</body></html>`;
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 }
 
-function createWindow() {
-  const target = serverUrl();
+let serverProcess = null;
+
+async function createWindow() {
   const win = new BrowserWindow({
     width: 1100,
     height: 800,
@@ -64,12 +120,24 @@ function createWindow() {
     },
   });
 
-  if (!target) {
-    void win.loadURL(missingHtml());
+  let port;
+  try {
+    port = await freePort();
+  } catch {
+    void win.loadURL(failureHtml("Non trovo una porta libera su questo computer."));
     return;
   }
 
-  const origin = new URL(target).origin;
+  serverProcess = startServer(port);
+  if (!serverProcess) {
+    void win.loadURL(
+      failureHtml("Manca il server locale dentro l'app. Ricostruisci Lotto su questo computer."),
+    );
+    return;
+  }
+  serverProcess.stdout?.on("data", scrub);
+  serverProcess.stderr?.on("data", scrub);
+  const origin = `http://127.0.0.1:${port}`;
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith(origin)) return { action: "allow" };
     if (/^https?:/i.test(url)) void shell.openExternal(url);
@@ -79,16 +147,30 @@ function createWindow() {
     if (url.startsWith(origin)) return;
     event.preventDefault();
   });
-  void win.loadURL(target);
+  try {
+    await waitForServer(port, serverProcess);
+    void win.loadURL(`${origin}/`);
+  } catch {
+    void win.loadURL(failureHtml("Il lavoro su questo computer non è partito. Riavvia Lotto."));
+  }
 }
 
-app.whenReady().then(() => {
-  createWindow();
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.whenReady().then(() => {
+    void createWindow();
+    app.on("activate", () => {
+      if (BrowserWindow.getAllWindows().length === 0) void createWindow();
+    });
   });
-});
 
-app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") app.quit();
-});
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin") app.quit();
+  });
+
+  app.on("before-quit", () => {
+    if (serverProcess && !serverProcess.killed) serverProcess.kill();
+  });
+}

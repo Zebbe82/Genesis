@@ -16,9 +16,14 @@ import {
 } from "./db";
 import { getModel } from "./models";
 import { writeStockMetadata } from "./metadata";
-import { CREDIT_REQUIRED, getBalance, refundCredit, tryDebit } from "./credit";
-import { generateImage } from "./openrouter";
-import { keywordImage, photoKeyworderConfigured } from "./photokeyworder";
+import { openRouterConfigured } from "./openrouter";
+import {
+  keywordImage,
+  photoKeyworderConfigured,
+  photoKeyworderCredits,
+  rememberPhotoKeyworderCredits,
+} from "./photokeyworder";
+import { providerForModel } from "./providers";
 import { reviewImage } from "./qa";
 import { redactSecrets } from "./redact";
 import { explicitAspectRatio } from "./ratios";
@@ -44,9 +49,17 @@ function clientError(error: unknown, fallback: string): string {
   return redactSecrets(message).slice(0, 400);
 }
 
+const PK_EMPTY =
+  "Credito PhotoKeyworder esaurito. Le immagini già keywordate restano. Il lotto non si scarica finché non sono tutte keywordate.";
+
+function creditExhausted(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : "";
+  return /credit/i.test(message);
+}
+
 async function finishCulling(row: JobRow): Promise<void> {
   updateJob(row.id, { status: "done" });
-  if (row.auto_keyword) await keywordKeptImages(row.id);
+  await keywordKeptImages(row.id);
 }
 
 export function kickJob(jobId: string): void {
@@ -96,55 +109,41 @@ async function runJob(jobId: string): Promise<void> {
       return;
     }
 
-    if (!tryDebit(1)) {
-      updateJob(jobId, { status: "failed", error: CREDIT_REQUIRED });
+    const provider = providerForModel(row.model_id);
+    if (!provider?.configured()) {
+      updateJob(jobId, {
+        status: "failed",
+        error: provider
+          ? `Manca la chiave ${provider.label}.`
+          : "Questo modello non ha un provider.",
+      });
+      return;
+    }
+    if (!openRouterConfigured()) {
+      updateJob(jobId, {
+        status: "failed",
+        error: "Manca la chiave OpenRouter per la cernita.",
+      });
       return;
     }
 
     const imageId = crypto.randomUUID();
-    let generated = false;
     try {
       const model = getModel(row.model_id);
-      const raw = await generateImage({
+      const raw = await provider.generate({
         modelId: row.model_id,
         prompt: slot.prompt,
         aspectRatio: explicitAspectRatio(slot.requestedRatio),
         resolution: model?.resolution,
         quality: model?.quality,
       });
-      generated = true;
       const fitted = await fitToRatio(raw, slot.requestedRatio);
       const relative = path.join("jobs", jobId, `${imageId}.jpg`);
       const absolute = absoluteImagePath(relative);
       fs.mkdirSync(path.dirname(absolute), { recursive: true });
       fs.writeFileSync(absolute, fitted.jpeg);
 
-      if (!tryDebit(1)) {
-        insertImage({
-          id: imageId,
-          jobId,
-          slotIndex: slot.index,
-          prompt: slot.prompt,
-          style: slot.style,
-          requestedRatio: slot.requestedRatio,
-          generateRatio: slot.requestedRatio,
-          cropped: fitted.cropped,
-          fileRel: relative,
-          verdict: "error",
-          verdictSource: "generation",
-          reason: CREDIT_REQUIRED,
-        });
-        updateJob(jobId, { status: "failed", error: CREDIT_REQUIRED });
-        return;
-      }
-
-      let review;
-      try {
-        review = await reviewImage(fitted.jpeg, readBrief(row));
-      } catch (error) {
-        refundCredit(1);
-        throw error;
-      }
+      const review = await reviewImage(fitted.jpeg, readBrief(row));
 
       insertImage({
         id: imageId,
@@ -162,7 +161,6 @@ async function runJob(jobId: string): Promise<void> {
       });
       consecutiveErrors = 0;
     } catch (error) {
-      if (!generated) refundCredit(1);
       consecutiveErrors += 1;
       const message = clientError(error, "Generazione fallita");
       insertImage({
@@ -198,10 +196,9 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
     const row = getJobRow(jobId);
     if (!row) return;
     if (!photoKeyworderConfigured()) {
-      console.error("keywording refused: provider is not configured");
       updateJob(jobId, {
         keywordStatus: "failed",
-        keywordError: "Keywording non disponibile sul server.",
+        keywordError: "Manca il token PhotoKeyworder.",
       });
       return;
     }
@@ -211,35 +208,48 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
     const pending = images.filter(
       (image) => !(image.title && image.keywords && image.keywords.length > 0),
     );
-    if (pending.length > 0 && getBalance() < 1) {
-      updateJob(jobId, {
-        keywordStatus: "failed",
-        keywordError: CREDIT_REQUIRED,
-      });
-      return;
+    let credits: number | null = row.keyword_credits;
+    if (pending.length > 0) {
+      try {
+        credits = await photoKeyworderCredits();
+      } catch (error) {
+        updateJob(jobId, {
+          keywordStatus: "failed",
+          keywordError: clientError(error, "Non riesco a leggere il credito PhotoKeyworder."),
+        });
+        return;
+      }
+      if (credits < 1) {
+        updateJob(jobId, {
+          keywordStatus: images.some((image) => image.keywords && image.keywords.length > 0)
+            ? "partial"
+            : "failed",
+          keywordError: PK_EMPTY,
+          keywordCredits: credits,
+        });
+        return;
+      }
     }
 
     updateJob(jobId, { keywordStatus: "running", keywordError: null });
     let ok = 0;
     let failed = 0;
     let lastError = "";
-    let credits: number | null = row.keyword_credits;
 
     for (const image of images) {
       if (image.title && image.keywords && image.keywords.length > 0) {
         ok += 1;
         continue;
       }
+      if (credits != null && credits < 1) {
+        lastError = PK_EMPTY;
+        break;
+      }
       const stored = getImageRow(image.id);
       if (!stored?.file_rel) {
         failed += 1;
         lastError = "File mancante";
         continue;
-      }
-      if (!tryDebit(1)) {
-        failed += 1;
-        lastError = CREDIT_REQUIRED;
-        break;
       }
       const absolute = absoluteImagePath(stored.file_rel);
       try {
@@ -251,11 +261,20 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
         });
         await writeStockMetadata(absolute, meta);
         saveImageKeywords(image.id, meta);
-        if (meta.creditsLeft != null) credits = meta.creditsLeft;
+        if (meta.creditsLeft != null) {
+          credits = meta.creditsLeft;
+          rememberPhotoKeyworderCredits(meta.creditsLeft);
+        } else if (credits != null) {
+          credits -= 1;
+        }
         ok += 1;
       } catch (error) {
-        refundCredit(1);
         failed += 1;
+        if (creditExhausted(error)) {
+          lastError = PK_EMPTY;
+          if (credits != null) rememberPhotoKeyworderCredits(0);
+          break;
+        }
         lastError = clientError(error, "Keywording fallito");
       }
     }

@@ -91,7 +91,7 @@ export async function keywordImage(input: {
 }): Promise<PhotoKeyworderMetadata> {
   const token = photoKeyworderToken();
   if (!token) {
-    throw new PhotoKeyworderError("Keywording non disponibile sul server.", 401);
+    throw new PhotoKeyworderError("Manca il token PhotoKeyworder.", 401);
   }
 
   const prepared = await uploadJpeg(input.jpeg);
@@ -145,6 +145,9 @@ export async function keywordImage(input: {
   if (!title || keywords.length === 0) {
     throw new PhotoKeyworderError("Risposta senza titolo o parole chiave", 502);
   }
+  if (typeof payload.credits_left === "number") {
+    rememberPhotoKeyworderCredits(payload.credits_left);
+  }
 
   return {
     title,
@@ -154,4 +157,52 @@ export async function keywordImage(input: {
       typeof payload.credits_left === "number" ? payload.credits_left : null,
     generationId: payload.generation_id ?? null,
   };
+}
+
+function readCredits(value: unknown): number | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  for (const key of ["credits_left", "credits", "credit_balance", "balance"]) {
+    const item = record[key];
+    if (typeof item === "number" && Number.isFinite(item)) return Math.max(0, Math.floor(item));
+    if (typeof item === "string" && /^\d+$/.test(item)) return Number(item);
+  }
+  if (record.data && typeof record.data === "object") return readCredits(record.data);
+  return null;
+}
+
+let creditCache: { value: number; at: number } | null = null;
+
+export function rememberPhotoKeyworderCredits(value: number | null): void {
+  if (value == null || !Number.isFinite(value)) return;
+  creditCache = { value: Math.max(0, Math.floor(value)), at: Date.now() };
+}
+
+/**
+ * The published contract returns credits_left on the image endpoint.
+ * A GET does not upload an image. One image costs one credit.
+ */
+export async function photoKeyworderCredits(): Promise<number> {
+  if (creditCache && Date.now() - creditCache.at < 15_000) return creditCache.value;
+  const token = photoKeyworderToken();
+  if (!token) throw new PhotoKeyworderError("Manca il token PhotoKeyworder.", 401);
+
+  const response = await fetch(ENDPOINT, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+    },
+    signal: AbortSignal.timeout(20_000),
+  });
+  const payload = (await response.json().catch(() => null)) as unknown;
+  if (response.status === 401 || response.status === 403) {
+    throw new PhotoKeyworderError("Il token PhotoKeyworder non è valido.", response.status);
+  }
+  const credits = readCredits(payload);
+  if (credits == null) {
+    throw new PhotoKeyworderError("Non riesco a leggere il credito PhotoKeyworder.", response.status);
+  }
+  rememberPhotoKeyworderCredits(credits);
+  return credits;
 }

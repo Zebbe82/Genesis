@@ -108,13 +108,6 @@ function openDatabase(): DatabaseSync {
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS images_job ON images(job_id, slot_index);
-    CREATE TABLE IF NOT EXISTS account (
-      id TEXT PRIMARY KEY,
-      balance INTEGER NOT NULL
-    );
-    INSERT INTO account (id, balance)
-      SELECT 'server', 0
-      WHERE NOT EXISTS (SELECT 1 FROM account WHERE id = 'server');
   `);
   return db;
 }

@@ -1,6 +1,5 @@
-import { CREDIT_REQUIRED, getBalance } from "@/lib/credit";
 import { getJobRow, setImageVerdict, toJobView, updateJob } from "@/lib/db";
-import { openRouterConfigured } from "@/lib/openrouter";
+import { generationBlocker, keywordBlocker } from "@/lib/preflight";
 import { kickJob } from "@/lib/runner";
 
 export const runtime = "nodejs";
@@ -33,11 +32,10 @@ export async function POST(
     row.kept_count < row.target_count &&
     row.attempt_count < row.safety_cap
   ) {
-    if (getBalance() < 1) {
-      updateJob(id, { error: CREDIT_REQUIRED });
-    } else if (!openRouterConfigured()) {
-      console.error("resume refused: image provider is not configured");
-      updateJob(id, { error: "Generazione non disponibile sul server." });
+    const need = Math.max(1, row.target_count - row.kept_count);
+    const blocked = generationBlocker(row.model_id) ?? (await keywordBlocker(need));
+    if (blocked) {
+      updateJob(id, { error: blocked });
     } else {
       updateJob(id, { status: "running", error: null });
       kickJob(id);

@@ -1,9 +1,10 @@
 import { briefIssues } from "@/lib/brief";
-import { CREDIT_REQUIRED, getBalance } from "@/lib/credit";
 import { createJob, listJobSummaries } from "@/lib/db";
-import { MAX_TARGET, SAFETY_MULTIPLIER, getModel } from "@/lib/models";
+import { MAX_TARGET, SAFETY_MULTIPLIER } from "@/lib/models";
 import { chatText, extractJson, openRouterConfigured } from "@/lib/openrouter";
 import { buildPlan, localAxes, type Axes } from "@/lib/planner";
+import { generationBlocker, keywordBlocker } from "@/lib/preflight";
+import { providerForModel } from "@/lib/providers";
 import { redactSecrets } from "@/lib/redact";
 import { kickJob } from "@/lib/runner";
 import type { Brief } from "@/lib/types";
@@ -36,7 +37,7 @@ function asBrief(value: unknown): Brief | null {
 }
 
 async function axesFor(brief: Brief): Promise<Axes | undefined> {
-  if (getBalance() < 1 || !openRouterConfigured()) return undefined;
+  if (!openRouterConfigured()) return undefined;
   try {
     const text = await chatText({
       system: `Return JSON only with diverse English microstock coverage axes:
@@ -73,13 +74,13 @@ export async function POST(request: Request) {
     targetCount?: number;
     brief?: unknown;
     modelId?: string;
-    autoKeyword?: boolean;
   } | null;
 
   const orderText = body?.orderText?.trim() ?? "";
   const targetCount = Number(body?.targetCount);
   const brief = asBrief(body?.brief);
-  const model = getModel(body?.modelId ?? "");
+  const provider = providerForModel(body?.modelId ?? "");
+  const model = provider?.models.find((item) => item.id === body?.modelId);
   if (orderText.length < 3 || !brief || !model) {
     return Response.json({ error: "Ordine, lettura o modello incompleti." }, { status: 400 });
   }
@@ -99,15 +100,9 @@ export async function POST(request: Request) {
       { status: 400 },
     );
   }
-  if (getBalance() < 1) {
-    return Response.json({ error: CREDIT_REQUIRED }, { status: 402 });
-  }
-  if (!openRouterConfigured()) {
-    console.error("generation refused: image provider is not configured");
-    return Response.json(
-      { error: "Generazione non disponibile sul server." },
-      { status: 503 },
-    );
+  const blocked = generationBlocker(model.id) ?? (await keywordBlocker(targetCount));
+  if (blocked) {
+    return Response.json({ error: blocked }, { status: 400 });
   }
 
   const safetyCap = targetCount * SAFETY_MULTIPLIER;
@@ -120,7 +115,7 @@ export async function POST(request: Request) {
     targetCount,
     brief,
     modelId: model.id,
-    autoKeyword: Boolean(body?.autoKeyword),
+    autoKeyword: true,
     safetyCap,
     simulation: false,
     plan,

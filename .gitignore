@@ -21,7 +21,9 @@ desktop/node_modules/
 # production
 /build
 desktop/dist/
+desktop/server-bundle/
 desktop/server-url.json
+secrets.json
 
 # misc
 .DS_Store

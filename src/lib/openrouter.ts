@@ -1,4 +1,4 @@
-import { CHAT_MODEL } from "./models";
+import { CHAT_MODEL, CULL_MODEL_FALLBACK, CULL_MODEL_PREFERRED } from "./models";
 import { redactSecrets } from "./redact";
 import { explicitAspectRatio } from "./ratios";
 
@@ -15,7 +15,7 @@ export function openRouterConfigured(): boolean {
 
 function headers(): HeadersInit {
   const key = openRouterKey();
-  if (!key) throw new Error("Generazione non disponibile sul server.");
+  if (!key) throw new Error("Manca la chiave OpenRouter.");
   return {
     Authorization: `Bearer ${key}`,
     "Content-Type": "application/json",
@@ -48,20 +48,27 @@ type ChatContent =
 export async function chatText(options: {
   system: string;
   user: ChatContent;
+  model?: string;
   temperature?: number;
   timeoutMs?: number;
+  maxTokens?: number;
+  reasoning?: { enabled?: boolean; effort?: string };
 }): Promise<string> {
+  const body: Record<string, unknown> = {
+    model: options.model ?? CHAT_MODEL,
+    temperature: options.temperature ?? 0.4,
+    messages: [
+      { role: "system", content: options.system },
+      { role: "user", content: options.user },
+    ],
+  };
+  if (options.maxTokens) body.max_tokens = options.maxTokens;
+  if (options.reasoning) body.reasoning = options.reasoning;
+
   const response = await fetch(`${API}/chat/completions`, {
     method: "POST",
     headers: headers(),
-    body: JSON.stringify({
-      model: CHAT_MODEL,
-      temperature: options.temperature ?? 0.4,
-      messages: [
-        { role: "system", content: options.system },
-        { role: "user", content: options.user },
-      ],
-    }),
+    body: JSON.stringify(body),
     signal: AbortSignal.timeout(options.timeoutMs ?? 90_000),
   });
 
@@ -126,4 +133,30 @@ export async function generateImage(options: {
     return Buffer.from(await downloaded.arrayBuffer());
   }
   throw new Error("OpenRouter non ha restituito un'immagine");
+}
+
+let cullModelCache: { id: string; at: number } | null = null;
+
+/** Prefer grok-4-fast when the user's key can call it. Otherwise Gemini Flash. */
+export async function cullModelId(): Promise<string> {
+  if (cullModelCache && Date.now() - cullModelCache.at < 10 * 60_000) {
+    return cullModelCache.id;
+  }
+  let id = CULL_MODEL_FALLBACK;
+  try {
+    const response = await fetch(`${API}/models/${CULL_MODEL_PREFERRED}/endpoints`, {
+      headers: headers(),
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (response.ok) {
+      const payload = (await response.json()) as {
+        data?: { endpoints?: unknown[] };
+      };
+      if ((payload.data?.endpoints?.length ?? 0) > 0) id = CULL_MODEL_PREFERRED;
+    }
+  } catch {
+    id = CULL_MODEL_FALLBACK;
+  }
+  cullModelCache = { id, at: Date.now() };
+  return id;
 }

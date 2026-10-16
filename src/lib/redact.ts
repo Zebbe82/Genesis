@@ -1,10 +1,10 @@
-const SECRET_ENV = ["OPENROUTER_API_KEY", "PHOTOKEYWORDER_API_TOKEN"] as const;
+import { SECRET_FIELDS } from "./secret-fields";
 
 /** Strip live secret values from text that might reach a client or a log line. */
 export function redactSecrets(message: string): string {
   let out = message;
-  for (const name of SECRET_ENV) {
-    const secret = process.env[name]?.trim();
+  for (const field of SECRET_FIELDS) {
+    const secret = process.env[field.env]?.trim();
     if (!secret || secret.length < 6) continue;
     out = out.split(secret).join("[redacted]");
   }

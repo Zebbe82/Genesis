@@ -5,11 +5,12 @@ export const SAFETY_MULTIPLIER = 3;
 export const MAX_TARGET = 250;
 
 /**
- * Chat model for brief parsing, prompt planning, and vision QA.
- * Text-out, image-in. Not one of the three image generators.
- * Live on OpenRouter as of 15 Oct 2026.
+ * Chat model for brief parsing and prompt planning.
+ * Culling prefers x-ai/grok-4-fast when that model is on the user's key.
  */
 export const CHAT_MODEL = "google/gemini-2.5-flash";
+export const CULL_MODEL_PREFERRED = "x-ai/grok-4-fast";
+export const CULL_MODEL_FALLBACK = "google/gemini-2.5-flash";
 
 export type StockModel = {
   id: string;

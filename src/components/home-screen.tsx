@@ -5,24 +5,26 @@ import { useRouter } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { SecretsPanel } from "@/components/secrets-panel";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { briefIssues, scaleBrief } from "@/lib/brief";
-import {
-  MODELS,
-  MAX_TARGET,
-  estimateCost,
-  previewRatio,
-  suggestModelId,
-} from "@/lib/models";
+import { MAX_TARGET, estimateCost, previewRatio, suggestModelId } from "@/lib/models";
+import { imageCatalog } from "@/lib/providers/catalog";
 import { PRESET_RATIOS, isRatio } from "@/lib/ratios";
 import type { Brief, JobSummary } from "@/lib/types";
 
+const catalog = imageCatalog.flatMap((provider) =>
+  provider.models.map((model) => ({ provider, model })),
+);
+
 type Status = {
-  credit: number;
+  openrouter: boolean;
+  photokeyworder: boolean;
+  photokeyworderCredits: number | null;
+  photokeyworderNote: string | null;
 };
 
 function money(value: number): string {
@@ -46,19 +48,22 @@ export function HomeScreen() {
   const [brief, setBrief] = useState<Brief | null>(null);
   const [parseSource, setParseSource] = useState<"local" | "openrouter" | null>(null);
   const [parseWarning, setParseWarning] = useState<string | null>(null);
-  const [modelId, setModelId] = useState(MODELS[0]!.id);
-  const [autoKeyword, setAutoKeyword] = useState(false);
+  const [modelId, setModelId] = useState(catalog[0]!.model.id);
   const [status, setStatus] = useState<Status | null>(null);
   const [jobs, setJobs] = useState<JobSummary[]>([]);
   const [parsing, setParsing] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  function loadStatus() {
     void fetch("/api/status", { cache: "no-store" })
       .then((response) => response.json())
       .then((payload: Status) => setStatus(payload))
       .catch(() => setStatus(null));
+  }
+
+  useEffect(() => {
+    loadStatus();
     void fetch("/api/jobs", { cache: "no-store" })
       .then((response) => response.json())
       .then((payload: { jobs: JobSummary[] }) => setJobs(payload.jobs ?? []))
@@ -122,7 +127,6 @@ export function HomeScreen() {
           targetCount,
           brief,
           modelId,
-          autoKeyword,
         }),
       });
       const payload = (await response.json()) as { id?: string; error?: string };
@@ -153,24 +157,23 @@ export function HomeScreen() {
         <p className="mt-3 text-base leading-7 text-muted-foreground">
           Scrivi cosa ti serve e quante immagini buone vuoi tenere. Lotto legge
           tema, mix foto/illustrazione, formati e vincoli, genera prompt diversi
-          e scarta quelle che non passano la cernita. Puoi chiudere il browser:
-          il lavoro resta sul server finché il processo è acceso.
+          e scarta quelle che non passano la cernita. Il lotto gira su questo
+          computer: tieni l&apos;app aperta.
         </p>
       </section>
 
-      <p id="credit-balance" className="rounded-xl bg-secondary px-4 py-3 text-sm leading-6">
-        {status ? (
-          status.credit > 0 ? (
-            <>Credito sul server: {status.credit}. Ogni generazione, ogni cernita e ogni keywording ne consumano uno.</>
-          ) : (
-            <>
-              Credito sul server: 0. Senza credito non si genera, non si fa la cernita
-              e non si manda nulla a PhotoKeyworder. Reinstallare l&apos;app non aggiunge credito.
-            </>
-          )
-        ) : (
-          "Leggo il credito sul server…"
-        )}
+      <SecretsPanel onSaved={loadStatus} />
+
+      <p id="pk-credits" className="rounded-xl bg-secondary px-4 py-3 text-sm leading-6">
+        {!status
+          ? "Controllo PhotoKeyworder…"
+          : !status.photokeyworder
+            ? "Senza il token PhotoKeyworder il lotto non parte."
+            : status.photokeyworderNote
+              ? status.photokeyworderNote
+              : status.photokeyworderCredits == null
+                ? "Leggo il credito PhotoKeyworder…"
+                : `Credito PhotoKeyworder: ${status.photokeyworderCredits}. Per ${targetCount} immagini tenute ne servono almeno ${targetCount}.`}
       </p>
 
       <Card>
@@ -451,7 +454,7 @@ export function HomeScreen() {
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             <div className="grid gap-3 md:grid-cols-3">
-              {MODELS.map((model) => {
+              {catalog.map(({ provider, model }) => {
                 const selected = model.id === modelId;
                 const recommended =
                   (model.role === "layout" && (brief.frames || brief.centralCopyspace)) ||
@@ -463,7 +466,7 @@ export function HomeScreen() {
                     !brief.centralCopyspace);
                 return (
                   <button
-                    key={model.id}
+                    key={`${provider.id}:${model.id}`}
                     type="button"
                     aria-pressed={selected}
                     onClick={() => setModelId(model.id)}
@@ -513,21 +516,10 @@ export function HomeScreen() {
               </p>
             ) : null}
 
-            <label className="flex items-start gap-3 text-sm leading-6">
-              <Switch
-                className="mt-1"
-                checked={autoKeyword}
-                onCheckedChange={setAutoKeyword}
-              />
-              <span>
-                A cernita finita, manda le tenute a PhotoKeyworder.
-                {autoKeyword && status && status.credit < 1 ? (
-                  <span className="mt-1 block text-muted-foreground">
-                    Senza credito il server non le manda.
-                  </span>
-                ) : null}
-              </span>
-            </label>
+            <p className="text-sm leading-6">
+              A cernita finita le tenute vanno a PhotoKeyworder. ZIP e CSV restano
+              chiusi finché ogni tenuta ha titolo, descrizione e parole chiave.
+            </p>
 
             {issues.map((issue) => (
               <p key={issue} className="text-sm text-destructive">
@@ -541,7 +533,14 @@ export function HomeScreen() {
               type="button"
               size="lg"
               className="h-10 w-full sm:w-fit"
-              disabled={starting || issues.length > 0 || !status || status.credit < 1}
+              disabled={
+                starting ||
+                issues.length > 0 ||
+                !status?.openrouter ||
+                !status.photokeyworder ||
+                status.photokeyworderCredits == null ||
+                status.photokeyworderCredits < targetCount
+              }
               onClick={() => void startJob()}
             >
               {starting ? "Avvio…" : "Avvia il lotto"}

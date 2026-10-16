@@ -1,6 +1,7 @@
 import { Readable } from "node:stream";
 import { ZipArchive } from "archiver";
 import { absoluteImagePath, getImageRow, getJobRow, listImages } from "@/lib/db";
+import { DOWNLOAD_NEEDS_KEYWORDS, keptAreKeyworded } from "@/lib/delivery";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,7 +14,11 @@ export async function GET(
   const row = getJobRow(id);
   if (!row) return Response.json({ error: "Lotto non trovato." }, { status: 404 });
 
-  const kept = listImages(id).filter((image) => image.verdict === "keep");
+  const images = listImages(id);
+  if (!keptAreKeyworded(images)) {
+    return Response.json({ error: DOWNLOAD_NEEDS_KEYWORDS }, { status: 409 });
+  }
+  const kept = images.filter((image) => image.verdict === "keep");
   const archive = new ZipArchive({ zlib: { level: 6 } });
   kept.forEach((image, index) => {
     const stored = getImageRow(image.id);

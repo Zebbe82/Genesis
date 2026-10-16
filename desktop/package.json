@@ -2,13 +2,14 @@
   "name": "lotto-desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "Desktop window for the Lotto server. It does not contain API keys or credit.",
+  "description": "Lotto desktop app. Keys stay in the OS user-data folder, not in this package.",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "dist": "node write-server-url.js && electron-builder --win portable --win nsis --mac dmg --mac zip",
-    "dist:win": "node write-server-url.js && electron-builder --win portable --win nsis",
-    "dist:mac": "node write-server-url.js && electron-builder --mac dmg --mac zip"
+    "bundle": "node bundle-server.js",
+    "dist": "node bundle-server.js && electron-builder --win portable --win nsis --mac dmg --mac zip",
+    "dist:win": "node bundle-server.js && electron-builder --win portable --win nsis",
+    "dist:mac": "node bundle-server.js && electron-builder --mac dmg --mac zip"
   },
   "devDependencies": {
     "electron": "^35.7.5",
@@ -23,8 +24,13 @@
     },
     "files": [
       "main.js",
-      "server-url.json",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "server-bundle",
+        "to": "server"
+      }
     ],
     "win": {
       "target": [

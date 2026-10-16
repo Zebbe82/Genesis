@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
+import { keptAreKeyworded } from "@/lib/delivery";
 import { cn } from "cn";
 import type { JobView } from "@/lib/types";
 
@@ -17,7 +18,6 @@ export function JobView({ id }: { id: string }) {
   const [job, setJob] = useState<JobView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [keywording, setKeywording] = useState(false);
-  const [credit, setCredit] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     const response = await fetch(`/api/jobs/${id}`, { cache: "no-store" });
@@ -48,12 +48,6 @@ export function JobView({ id }: { id: string }) {
     }
 
     void tick();
-    void fetch("/api/status", { cache: "no-store" })
-      .then((response) => response.json())
-      .then((payload: { credit?: number }) => {
-        if (!stop && typeof payload.credit === "number") setCredit(payload.credit);
-      })
-      .catch(() => undefined);
     return () => {
       stop = true;
       if (timer) clearTimeout(timer);
@@ -80,11 +74,6 @@ export function JobView({ id }: { id: string }) {
         return;
       }
       setJob(payload);
-      const status = await fetch("/api/status", { cache: "no-store" });
-      if (status.ok) {
-        const body = (await status.json()) as { credit?: number };
-        if (typeof body.credit === "number") setCredit(body.credit);
-      }
     } catch {
       setError("Keywording non partito.");
     } finally {
@@ -101,8 +90,7 @@ export function JobView({ id }: { id: string }) {
 
   const percent = Math.min(100, Math.round((job.keptCount / Math.max(1, job.targetCount)) * 100));
   const kept = job.images.filter((image) => image.verdict === "keep");
-  const hasKeywords = kept.some((image) => image.keywords && image.keywords.length > 0);
-  const unpaid = credit === 0;
+  const readyToDownload = keptAreKeyworded(job.images);
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-8 sm:px-6">
@@ -134,7 +122,7 @@ export function JobView({ id }: { id: string }) {
         ) : null}
         {job.status === "running" ? (
           <p className="text-sm text-muted-foreground">
-            Puoi chiudere questa pagina. Il lotto continua finché il server resta acceso.
+            Il lotto gira su questo computer. Tieni Lotto aperto.
           </p>
         ) : null}
         {job.error ? <p className="text-sm text-destructive">{job.error}</p> : null}
@@ -142,13 +130,11 @@ export function JobView({ id }: { id: string }) {
 
       <section className="flex flex-col gap-3 rounded-xl bg-secondary/60 p-4">
         <h2 className="font-heading text-xl">PhotoKeyworder</h2>
-        {unpaid ? (
-          <p className="text-sm leading-6">
-            Credito sul server: 0. Senza credito il server non manda le tenute.
-          </p>
-        ) : null}
+        <p className="text-sm leading-6 text-muted-foreground">
+          Il keywording è obbligatorio. ZIP e CSV si aprono solo quando ogni tenuta ha titolo e parole chiave.
+        </p>
         {job.keywordStatus === "missing_token" ? (
-          <p className="text-sm leading-6">Keywording non disponibile sul server.</p>
+          <p className="text-sm leading-6">Manca il token PhotoKeyworder su questo computer.</p>
         ) : null}
         {job.keywordStatus === "running" || keywording ? (
           <p className="text-sm">Sto scrivendo titoli, descrizioni e parole chiave…</p>
@@ -156,7 +142,7 @@ export function JobView({ id }: { id: string }) {
         {job.keywordStatus === "done" ? (
           <p className="text-sm">
             Keywording completo
-            {job.keywordCredits != null ? ` · crediti rimasti circa ${job.keywordCredits}` : ""}.
+            {job.keywordCredits != null ? ` · crediti PhotoKeyworder rimasti circa ${job.keywordCredits}` : ""}.
             Titoli e parole chiave sono in inglese, in ordine di importanza, e scritti nel JPEG.
           </p>
         ) : null}
@@ -175,30 +161,32 @@ export function JobView({ id }: { id: string }) {
               keywording ||
               job.keywordStatus === "running" ||
               kept.length === 0 ||
-              unpaid
+              readyToDownload
             }
             onClick={() => void keyword()}
           >
-            {hasKeywords ? "Completa il keywording" : "Manda le tenute a PhotoKeyworder"}
+            {job.keywordStatus === "partial" || job.keywordStatus === "failed"
+              ? "Riprendi il keywording"
+              : "Manda le tenute a PhotoKeyworder"}
           </Button>
           <a
-            href={kept.length === 0 ? undefined : `/api/jobs/${id}/zip`}
-            aria-disabled={kept.length === 0}
+            href={readyToDownload ? `/api/jobs/${id}/zip` : undefined}
+            aria-disabled={!readyToDownload}
             className={cn(
               buttonVariants({ variant: "outline", size: "lg" }),
               "h-10",
-              kept.length === 0 && "pointer-events-none opacity-50",
+              !readyToDownload && "pointer-events-none opacity-50",
             )}
           >
             Scarica ZIP delle tenute
           </a>
           <a
-            href={hasKeywords ? `/api/jobs/${id}/csv` : undefined}
-            aria-disabled={!hasKeywords}
+            href={readyToDownload ? `/api/jobs/${id}/csv` : undefined}
+            aria-disabled={!readyToDownload}
             className={cn(
               buttonVariants({ variant: "outline", size: "lg" }),
               "h-10",
-              !hasKeywords && "pointer-events-none opacity-50",
+              !readyToDownload && "pointer-events-none opacity-50",
             )}
           >
             Scarica CSV

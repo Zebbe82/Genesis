@@ -1,10 +1,12 @@
 import sharp from "sharp";
 import type { Brief } from "./types";
-import { chatText, extractJson } from "./openrouter";
+import { chatText, cullModelId, extractJson } from "./openrouter";
+import { CULL_MODEL_PREFERRED } from "./models";
+import { redactSecrets } from "./redact";
 
 const SYSTEM = `You are a strict microstock image reviewer.
-Return JSON only, no markdown:
-{"verdict":"keep" or "reject","reason":"one short sentence in Italian"}
+Return JSON only. No markdown. No reasoning. No extra keys.
+{"verdict":"keep" or "reject","reason":"one short Italian sentence"}
 Reject when you can see any of these:
 - extra or missing fingers
 - extra or missing limbs
@@ -24,6 +26,9 @@ export async function reviewImage(
     .resize({ width: 1024, height: 1024, fit: "inside", withoutEnlargement: true })
     .jpeg({ quality: 80 })
     .toBuffer();
+  const model = await cullModelId();
+  const reasoning =
+    model === CULL_MODEL_PREFERRED ? { enabled: false as const } : undefined;
 
   const user = [
     `Border required on all sides: ${brief.frames ? "yes" : "no"}.`,
@@ -37,7 +42,10 @@ export async function reviewImage(
     try {
       const text = await chatText({
         system: SYSTEM,
+        model,
         temperature: 0,
+        maxTokens: 120,
+        reasoning,
         user: [
           { type: "text", text: user },
           {
@@ -59,6 +67,6 @@ export async function reviewImage(
   const message = lastError instanceof Error ? lastError.message : "cernita non disponibile";
   return {
     verdict: "reject",
-    reason: `Cernita non riuscita: ${message}`.slice(0, 280),
+    reason: redactSecrets(`Cernita non riuscita: ${message}`).slice(0, 280),
   };
 }

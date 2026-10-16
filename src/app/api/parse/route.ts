@@ -1,5 +1,4 @@
 import { briefFromShares, parseOrderLocally } from "@/lib/brief";
-import { getBalance } from "@/lib/credit";
 import { MAX_TARGET } from "@/lib/models";
 import { chatText, extractJson, openRouterConfigured } from "@/lib/openrouter";
 import { isRatio } from "@/lib/ratios";
@@ -57,7 +56,7 @@ export async function POST(request: Request) {
     );
   }
 
-  if (getBalance() < 1 || !openRouterConfigured()) {
+  if (!openRouterConfigured()) {
     return Response.json({
       brief: parseOrderLocally(orderText, targetCount),
       source: "local",
