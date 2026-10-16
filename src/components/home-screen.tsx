@@ -171,9 +171,7 @@ export function HomeScreen() {
             ? "Senza il token PhotoKeyworder il lotto non parte."
             : status.photokeyworderNote
               ? status.photokeyworderNote
-              : status.photokeyworderCredits == null
-                ? "Leggo il credito PhotoKeyworder…"
-                : `Credito PhotoKeyworder: ${status.photokeyworderCredits}. Per ${targetCount} immagini tenute ne servono almeno ${targetCount}.`}
+              : `Credito PhotoKeyworder dopo l'ultima immagine: ${status.photokeyworderCredits}. Per ${targetCount} tenute ne servono almeno ${targetCount}.`}
       </p>
 
       <Card>
@@ -538,8 +536,8 @@ export function HomeScreen() {
                 issues.length > 0 ||
                 !status?.openrouter ||
                 !status.photokeyworder ||
-                status.photokeyworderCredits == null ||
-                status.photokeyworderCredits < targetCount
+                (status.photokeyworderCredits != null &&
+                  status.photokeyworderCredits < targetCount)
               }
               onClick={() => void startJob()}
             >

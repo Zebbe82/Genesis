@@ -20,7 +20,7 @@ import { openRouterConfigured } from "./openrouter";
 import {
   keywordImage,
   photoKeyworderConfigured,
-  photoKeyworderCredits,
+  knownPhotoKeyworderCredits,
   rememberPhotoKeyworderCredits,
 } from "./photokeyworder";
 import { providerForModel } from "./providers";
@@ -208,27 +208,16 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
     const pending = images.filter(
       (image) => !(image.title && image.keywords && image.keywords.length > 0),
     );
-    let credits: number | null = row.keyword_credits;
-    if (pending.length > 0) {
-      try {
-        credits = await photoKeyworderCredits();
-      } catch (error) {
-        updateJob(jobId, {
-          keywordStatus: "failed",
-          keywordError: clientError(error, "Non riesco a leggere il credito PhotoKeyworder."),
-        });
-        return;
-      }
-      if (credits < 1) {
-        updateJob(jobId, {
-          keywordStatus: images.some((image) => image.keywords && image.keywords.length > 0)
-            ? "partial"
-            : "failed",
-          keywordError: PK_EMPTY,
-          keywordCredits: credits,
-        });
-        return;
-      }
+    let credits: number | null = row.keyword_credits ?? knownPhotoKeyworderCredits();
+    if (pending.length > 0 && credits != null && credits < 1) {
+      updateJob(jobId, {
+        keywordStatus: images.some((image) => image.keywords && image.keywords.length > 0)
+          ? "partial"
+          : "failed",
+        keywordError: PK_EMPTY,
+        keywordCredits: credits,
+      });
+      return;
     }
 
     updateJob(jobId, { keywordStatus: "running", keywordError: null });

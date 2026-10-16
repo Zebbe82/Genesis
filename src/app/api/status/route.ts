@@ -1,6 +1,5 @@
-import { photoKeyworderCredits } from "@/lib/photokeyworder";
+import { knownPhotoKeyworderCredits } from "@/lib/photokeyworder";
 import { imageProvider } from "@/lib/providers";
-import { redactSecrets } from "@/lib/redact";
 import { secretStatus } from "@/lib/secrets";
 
 export const runtime = "nodejs";
@@ -9,16 +8,11 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   const secrets = secretStatus();
   const provider = imageProvider();
-  let photokeyworderCredits: number | null = null;
-  let photokeyworderNote: string | null = null;
-  if (secrets.photokeyworder) {
-    try {
-      photokeyworderCredits = await photoKeyworderCredits();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "PhotoKeyworder non risponde.";
-      photokeyworderNote = redactSecrets(message).slice(0, 180);
-    }
-  }
+  const photokeyworderCredits = secrets.photokeyworder ? knownPhotoKeyworderCredits() : null;
+  const photokeyworderNote =
+    secrets.photokeyworder && photokeyworderCredits == null
+      ? "PhotoKeyworder non pubblica un saldo. credits_left arriva solo dopo ogni immagine elaborata. Il credito si controlla nel pannello dell'account."
+      : null;
   return Response.json({
     openrouter: secrets.openrouter,
     photokeyworder: secrets.photokeyworder,
