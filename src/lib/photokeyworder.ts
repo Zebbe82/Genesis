@@ -10,11 +10,16 @@ import { redactSecrets } from "./redact";
  *
  * The public contract has no upscaler field and no language field.
  * Stock defaults below ask for a short English-style title, a medium
- * description, compound keywords, and no brand names. The published
- * examples return English metadata.
+ * description, and no brand names. `compound_keywords` is the documented
+ * integer: 1 multi-word keywords, 0 single words. Genesis defaults to 0.
  */
 
 const ENDPOINT = "https://api.photokeyworder.ai/v1/images/";
+
+/** Documented field. 1 = multi-word keywords, 0 = single words. */
+export function compoundKeywordsValue(compound: boolean): "0" | "1" {
+  return compound ? "1" : "0";
+}
 
 export type PhotoKeyworderMetadata = {
   title: string;
@@ -131,6 +136,7 @@ export async function keywordImage(input: {
   jpeg: Buffer;
   filename: string;
   suggestion?: string;
+  compoundKeywords?: boolean;
 }): Promise<PhotoKeyworderMetadata> {
   const token = photoKeyworderToken();
   if (!token) {
@@ -150,7 +156,7 @@ export async function keywordImage(input: {
   form.append("desc_length", "1");
   form.append("title_mode", "0");
   form.append("disambiguate", "0");
-  form.append("compound_keywords", "1");
+  form.append("compound_keywords", compoundKeywordsValue(input.compoundKeywords === true));
   form.append("gps", "0");
   form.append("avoid_brands", "1");
   form.append("lowercase", "0");

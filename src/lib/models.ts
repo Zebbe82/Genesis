@@ -21,8 +21,23 @@ export type StockModel = {
   resolution?: string;
   quality?: string;
   usdPerImage: number;
+  /** True when OpenRouter has no flat per-image price and usdPerImage is a published estimate. */
+  priceIsEstimate?: boolean;
   priceNote: string;
 };
+
+export function formatUsd(value: number): string {
+  const text = new Intl.NumberFormat("it-IT", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 3,
+  }).format(value);
+  return `${text} $`;
+}
+
+export function modelMenuLabel(model: StockModel): string {
+  const price = formatUsd(model.usdPerImage);
+  return model.priceIsEstimate ? `${model.name} · circa ${price}` : `${model.name} · ${price}`;
+}
 
 /**
  * Locked 15 Oct 2026 from OpenRouter's image catalog
@@ -31,7 +46,7 @@ export type StockModel = {
 export const MODELS: readonly StockModel[] = [
   {
     id: "black-forest-labs/flux-3-image",
-    name: "FLUX 3 Image",
+    name: "FLUX 3",
     role: "photo",
     blurb:
       "Il più fotografico: pelle, luce e ambienti credibili per lo stock.",
@@ -53,8 +68,9 @@ export const MODELS: readonly StockModel[] = [
       "9:21",
     ],
     resolution: "2K",
-    usdPerImage: 0.1,
-    priceNote: "Prezzo per immagine su OpenRouter (15 ott 2026).",
+    usdPerImage: 0.07,
+    priceNote:
+      "Prezzo OpenRouter a 1.5K, la risoluzione che Genesis invia. Il listino a 2K è 0,10 $.",
   },
   {
     id: "recraft/recraft-v4.1-pro",
@@ -67,14 +83,72 @@ export const MODELS: readonly StockModel[] = [
   },
   {
     id: "openai/gpt-image-2.5-sunburst",
-    name: "GPT Image 2.5 Sunburst",
+    name: "GPT Image 2.5",
     role: "layout",
     blurb: "Il più preciso su cornici, bordi e copyspace centrale vuoto.",
     aspectRatios: ["1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16", "21:9"],
     quality: "high",
     usdPerImage: 0.16,
+    priceIsEstimate: true,
     priceNote:
-      "Prezzo a token: media di pianificazione a qualità alta, non un listino fisso.",
+      "OpenRouter fattura a token, non a immagine. 0,16 $ è la stima già usata a qualità alta, non un listino fisso.",
+  },
+  {
+    id: "recraft/recraft-v4.1-flash",
+    name: "Recraft V4.1 Flash",
+    role: "illustration",
+    blurb: "Illustrazione veloce, nello stesso stile Recraft a un prezzo più basso.",
+    aspectRatios: ["1:1", "4:3", "3:4", "16:9", "9:16"],
+    usdPerImage: 0.007,
+    priceNote: "Prezzo fisso OpenRouter per immagine, 19 ott 2026.",
+  },
+  {
+    id: "black-forest-labs/flux-3-image-klein",
+    name: "FLUX 3 Klein",
+    role: "photo",
+    blurb: "La variante economica di FLUX 3.",
+    aspectRatios: [
+      "21:9",
+      "2:1",
+      "16:9",
+      "3:2",
+      "7:5",
+      "4:3",
+      "5:4",
+      "1:1",
+      "4:5",
+      "3:4",
+      "5:7",
+      "2:3",
+      "9:16",
+      "1:2",
+      "9:21",
+    ],
+    resolution: "1K",
+    usdPerImage: 0.009,
+    priceNote: "Prezzo fisso OpenRouter a 1K, 19 ott 2026.",
+  },
+  {
+    id: "bytedance-seed/seedream-5-0-flash",
+    name: "Seedream 5 Flash",
+    role: "photo",
+    blurb: "Foto veloci di Seedream, con rapporto esplicito.",
+    aspectRatios: ["1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16", "21:9", "4:5", "5:4"],
+    resolution: "1K",
+    usdPerImage: 0.018,
+    priceNote: "Prezzo fisso OpenRouter per immagine, 19 ott 2026.",
+  },
+  {
+    id: "google/gemini-3.1-flash-image",
+    name: "Nano Banana",
+    role: "photo",
+    blurb: "Gemini 3.1 Flash Image, la Nano Banana economica. Non è il tier Pro.",
+    aspectRatios: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9", "4:1", "1:4"],
+    resolution: "1K",
+    usdPerImage: 0.067,
+    priceIsEstimate: true,
+    priceNote:
+      "OpenRouter non ha un prezzo fisso: l'immagine in uscita costa 60 $ per milione di token. Google indica 1120 token a 1K, cioè circa 0,067 $ a immagine.",
   },
 ] as const;
 

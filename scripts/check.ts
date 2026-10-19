@@ -4,18 +4,33 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import { exiftool } from "exiftool-vendored";
 import { parseOrderLocally, constraintSentences } from "../src/lib/brief";
-import { buildPlan } from "../src/lib/planner";
+import { buildPlan, localAxes } from "../src/lib/planner";
 import { fitToRatio } from "../src/lib/crop";
 import { createJob, getImageRow, getJobRow, insertImage, saveImageAgency } from "../src/lib/db";
 import { imageProvider, imageProviders } from "../src/lib/providers";
-import { generationTier, getModel, previewRatio } from "../src/lib/models";
+import {
+  MODELS,
+  estimateCost,
+  formatUsd,
+  generationTier,
+  getModel,
+  modelMenuLabel,
+  previewRatio,
+} from "../src/lib/models";
 import { openRouterAuthFailure, outputResolution } from "../src/lib/openrouter";
-import { photoKeyworderAuthFailure } from "../src/lib/photokeyworder";
+import { compoundKeywordsValue, photoKeyworderAuthFailure } from "../src/lib/photokeyworder";
 import { generationBlocker, keywordBlocker } from "../src/lib/preflight";
 import { redactSecrets } from "../src/lib/redact";
 import { saveSecrets, secretStatus } from "../src/lib/secrets";
 import { clampLongSide, explicitAspectRatio } from "../src/lib/ratios";
+import {
+  agencyExportName,
+  publishAgencyJpeg,
+  readLocalSettings,
+  updateLocalSettings,
+} from "../src/lib/settings";
 import { simulateImage } from "../src/lib/simulate";
+import { CUSTOM_THEME, lottoSubject, stockBrief, themeChoices } from "../src/lib/themes";
 import { writeStockMetadata } from "../src/lib/metadata";
 import {
   DOWNLOAD_NEEDS_UPSCALE,
@@ -103,6 +118,87 @@ assert.equal(clampLongSide(2000), 1500);
 assert.equal(clampLongSide(Number.NaN), 1200);
 assert.equal(generationTier(getModel("black-forest-labs/flux-3-image")), "1.5K");
 assert.notEqual(generationTier(getModel("black-forest-labs/flux-3-image")), "2K");
+assert.equal(compoundKeywordsValue(false), "0");
+assert.equal(compoundKeywordsValue(true), "1");
+assert.equal(themeChoices().at(-1)?.it, "Personalizzato");
+assert.equal(lottoSubject("Natale", "ignorato"), "Natale");
+assert.equal(lottoSubject(CUSTOM_THEME, "  mercato al tramonto  "), "mercato al tramonto");
+assert.equal(/mi servono/i.test(lottoSubject("Natale", "")), false);
+assert.equal(/mi servono/i.test(stockBrief({
+  themeIt: CUSTOM_THEME,
+  customPrompt: "un mercato al tramonto",
+  targetCount: 5,
+  ratio: "3:2",
+  illustration: false,
+}).themeIt), false);
+const formed = stockBrief({
+  themeIt: "Natale",
+  customPrompt: "",
+  targetCount: 25,
+  ratio: "3:2",
+  illustration: false,
+});
+assert.equal(formed.photoCount, 25);
+assert.equal(formed.illustrationCount, 0);
+assert.deepEqual(formed.ratios, [{ ratio: "3:2", count: 25 }]);
+const hero = localAxes("Christmas").subjects[0] ?? "";
+const similarBrief = {
+  themeIt: "Natale",
+  themeEn: "Christmas",
+  photoCount: 4,
+  illustrationCount: 0,
+  ratios: [{ ratio: "3:2", count: 4 }],
+  frames: false,
+  centralCopyspace: false,
+  noText: true,
+  notes: [],
+};
+for (const slot of buildPlan({
+  brief: similarBrief,
+  modelId: "black-forest-labs/flux-3-image",
+  safetyCap: 4,
+  variety: 0,
+})) {
+  assert.match(slot.prompt, new RegExp(hero.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+}
+const spreadPlan = buildPlan({
+  brief: { ...similarBrief, photoCount: 8, ratios: [{ ratio: "3:2", count: 8 }] },
+  modelId: "black-forest-labs/flux-3-image",
+  safetyCap: 8,
+  variety: 1,
+});
+assert.ok(spreadPlan.some((slot) => !slot.prompt.includes(hero)));
+assert.equal(getModel("recraft/recraft-v4.1-flash")?.usdPerImage, 0.007);
+assert.equal(getModel("black-forest-labs/flux-3-image-klein")?.usdPerImage, 0.009);
+assert.equal(generationTier(getModel("black-forest-labs/flux-3-image-klein")), "1K");
+assert.equal(getModel("bytedance-seed/seedream-5-0-flash")?.usdPerImage, 0.018);
+assert.equal(generationTier(getModel("bytedance-seed/seedream-5-0-flash")), "1K");
+assert.equal(getModel("google/gemini-3.1-flash-image")?.name, "Nano Banana");
+assert.equal(getModel("google/gemini-3.1-flash-image")?.usdPerImage, 0.067);
+assert.equal(getModel("google/gemini-3.1-flash-image")?.priceIsEstimate, true);
+assert.equal(generationTier(getModel("google/gemini-3.1-flash-image")), "1K");
+assert.equal(getModel("black-forest-labs/flux-3-image")?.usdPerImage, 0.07);
+assert.equal(getModel("recraft/recraft-v4.1-pro")?.usdPerImage, 0.21);
+assert.equal(getModel("openai/gpt-image-2.5-sunburst")?.usdPerImage, 0.16);
+assert.equal(getModel("openai/gpt-image-2.5-sunburst")?.priceIsEstimate, true);
+assert.equal(MODELS.length, 7);
+for (const model of MODELS) {
+  assert.equal(model.aspectRatios.includes("auto"), false);
+  assert.notEqual(generationTier(model), "2K");
+  assert.notEqual(generationTier(model), "4K");
+}
+assert.equal(formatUsd(0.007), "0,007 $");
+assert.equal(formatUsd(0.07), "0,07 $");
+assert.equal(formatUsd(0.067), "0,067 $");
+assert.equal(modelMenuLabel(getModel("black-forest-labs/flux-3-image")!), "FLUX 3 · 0,07 $");
+assert.equal(
+  modelMenuLabel(getModel("google/gemini-3.1-flash-image")!),
+  "Nano Banana · circa 0,067 $",
+);
+const fluxCost = estimateCost("black-forest-labs/flux-3-image", 25);
+assert.equal(fluxCost.perImage, 0.07);
+assert.equal(fluxCost.usd, 25 * 3 * 0.07);
+assert.equal(estimateCost("google/gemini-3.1-flash-image", 10).perImage, 0.067);
 assert.equal(outputResolution("1.5K"), "1.5K");
 assert.throws(() => outputResolution("2K"));
 assert.throws(() => outputResolution("4K"));
@@ -183,7 +279,37 @@ async function main() {
   assert.equal(imageProviders().length, 1);
   assert.equal(imageProviders()[0]?.id, "openrouter");
   assert.equal(imageProviders()[0]?.secretField, "openrouter");
-  assert.equal(imageProviders()[0]?.models.length, 3);
+  assert.equal(imageProviders()[0]?.models.length, 7);
+  assert.deepEqual(readLocalSettings(), { outputFolder: null, compoundKeywords: false });
+  const exportDir = fs.mkdtempSync(path.join(os.tmpdir(), "lotto-export-"));
+  const savedSettings = updateLocalSettings({ outputFolder: exportDir, compoundKeywords: false });
+  assert.equal(savedSettings.outputFolder, path.resolve(exportDir));
+  assert.equal(savedSettings.compoundKeywords, false);
+  const keptFolder = updateLocalSettings({ compoundKeywords: true });
+  assert.equal(keptFolder.outputFolder, path.resolve(exportDir));
+  assert.equal(keptFolder.compoundKeywords, true);
+  const gone = path.join(exportDir, "missing-folder");
+  fs.writeFileSync(
+    path.join(dir, "settings.json"),
+    JSON.stringify({ outputFolder: gone, compoundKeywords: true }),
+  );
+  assert.equal(readLocalSettings().outputFolder, null);
+  assert.equal(readLocalSettings().compoundKeywords, true);
+  updateLocalSettings({ outputFolder: exportDir });
+  assert.equal(readLocalSettings().compoundKeywords, true);
+  const sourceJpeg = path.join(dir, "agency-source.jpg");
+  fs.writeFileSync(sourceJpeg, "jpeg");
+  const published = publishAgencyJpeg(
+    sourceJpeg,
+    agencyExportName({ index: 0, title: "Christmas market" }),
+  );
+  assert.equal(path.dirname(published), path.resolve(exportDir));
+  assert.equal(path.basename(published), "001-christmas-market.jpg");
+  fs.writeFileSync(
+    path.join(dir, "settings.json"),
+    JSON.stringify({ outputFolder: gone, compoundKeywords: false }),
+  );
+  assert.throws(() => publishAgencyJpeg(sourceJpeg, "001.jpg"), /non è il file per l'agenzia/);
   await assert.rejects(() =>
     imageProvider().generate({
       modelId: "black-forest-labs/flux-3-image",

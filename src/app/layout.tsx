@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Fraunces, Source_Sans_3 } from "next/font/google";
+import { Source_Sans_3 } from "next/font/google";
 import { SiteHeader } from "@/components/site-header";
 import "./globals.css";
 
@@ -8,24 +8,15 @@ const sans = Source_Sans_3({
   variable: "--font-sans",
 });
 
-const heading = Fraunces({
-  subsets: ["latin"],
-  variable: "--font-fraunces",
-});
-
 export const metadata: Metadata = {
-  title: "Genesis — immagini stock",
-  description:
-    "Lotti di immagini stock senza presidio: lettura dell'ordine, generazione, cernita e keywording.",
+  title: "Genesis",
+  description: "Lotti di immagini stock: tema, generazione, cernita e keywording.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html
-      lang="it"
-      className={`${sans.variable} ${heading.variable} h-full antialiased`}
-    >
-      <body className="min-h-full flex flex-col">
+    <html lang="it" className={`${sans.variable} dark h-full antialiased`}>
+      <body className="flex min-h-full flex-col bg-background text-foreground">
         <SiteHeader />
         <main className="flex-1">{children}</main>
       </body>

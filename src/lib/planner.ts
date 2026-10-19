@@ -163,21 +163,43 @@ function variableText(
   return `${lead} ${framing}, ${light}. Color note: ${accent}. ${people}`;
 }
 
+export function clampVariety(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  return Math.min(1, Math.max(0, value));
+}
+
+function narrowAxis(items: string[], variety: number): string[] {
+  const count = Math.max(1, Math.round(1 + (items.length - 1) * variety));
+  return items.slice(0, count);
+}
+
 export function buildPlan(options: {
   brief: Brief;
   modelId: string;
   safetyCap: number;
   axes?: Axes;
+  /** 0 keeps subjects, light, and angles similar. 1 uses the full spread. Price is untouched. */
+  variety?: number;
 }): PlannedPrompt[] {
   const model = getModel(options.modelId);
   if (!model) throw new Error("Modello sconosciuto");
   const brief = options.brief;
   const axes = options.axes ?? localAxes(brief.themeEn);
+  const variety = clampVariety(options.variety ?? 1);
   const safeAxes: Axes = {
-    subjects: axes.subjects.length > 0 ? axes.subjects : localAxes(brief.themeEn).subjects,
-    settings: axes.settings.length > 0 ? axes.settings : DEFAULT_SETTINGS,
-    framings: axes.framings.length > 0 ? axes.framings : DEFAULT_FRAMINGS,
-    lights: axes.lights.length > 0 ? axes.lights : DEFAULT_LIGHTS,
+    subjects: narrowAxis(
+      axes.subjects.length > 0 ? axes.subjects : localAxes(brief.themeEn).subjects,
+      variety,
+    ),
+    settings: narrowAxis(
+      axes.settings.length > 0 ? axes.settings : DEFAULT_SETTINGS,
+      variety,
+    ),
+    framings: narrowAxis(
+      axes.framings.length > 0 ? axes.framings : DEFAULT_FRAMINGS,
+      variety,
+    ),
+    lights: narrowAxis(axes.lights.length > 0 ? axes.lights : DEFAULT_LIGHTS, variety),
   };
 
   const [photoCount] = apportion(
@@ -211,16 +233,18 @@ export function buildPlan(options: {
     let variable = variableText(brief, safeAxes, style, index, salt);
     let bag = tokens(variable);
 
+    const overlap = variety <= 0 ? 1 : 0.92 - variety * 0.2;
     while (
+      variety > 0 &&
       salt < 8 &&
-      accepted.some((previous) => jaccard(previous, bag) > 0.72)
+      accepted.some((previous) => jaccard(previous, bag) > overlap)
     ) {
       salt += 1;
       variable = variableText(brief, safeAxes, style, index, salt);
       bag = tokens(variable);
     }
 
-    if (accepted.some((previous) => jaccard(previous, bag) > 0.72)) {
+    if (variety > 0 && accepted.some((previous) => jaccard(previous, bag) > overlap)) {
       variable += ` Distinct slot ${index + 1}, different camera distance and time of day.`;
       bag = tokens(variable);
     }

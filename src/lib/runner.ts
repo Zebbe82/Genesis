@@ -28,6 +28,7 @@ import { providerForModel } from "./providers";
 import { reviewImage } from "./qa";
 import { redactSecrets } from "./redact";
 import { clampLongSide, explicitAspectRatio } from "./ratios";
+import { readLocalSettings, agencyExportName, publishAgencyJpeg } from "./settings";
 import { NOT_THE_AGENCY_FILE, UpscaleError, VULKAN_MISSING, upscaleToAgency } from "./upscale";
 import type { JobRow } from "./db";
 import type { PhotoKeyworderMetadata } from "./photokeyworder";
@@ -253,6 +254,7 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
             jpeg,
             filename: path.basename(absolute),
             suggestion: brief.themeEn,
+            compoundKeywords: readLocalSettings().compoundKeywords,
           });
           await writeStockMetadata(absolute, meta);
           saveImageKeywords(image.id, meta);
@@ -287,6 +289,10 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
 
       try {
         await upscaleToAgency(absolute, absoluteImagePath(agencyRel), meta);
+        publishAgencyJpeg(
+          absoluteImagePath(agencyRel),
+          agencyExportName({ index: ok, title: meta.title }),
+        );
         saveImageAgency(image.id, agencyRel);
         ok += 1;
       } catch (error) {

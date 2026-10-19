@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const net = require("node:net");
@@ -99,7 +99,7 @@ function failureHtml(message) {
 <html lang="it">
 <head><meta charset="utf-8" /><title>Genesis</title>
 <style>
-  body { font-family: "Segoe UI", sans-serif; margin: 48px; color: #2b241c; background: #f6f1e8; }
+  body { font-family: "Segoe UI", sans-serif; margin: 48px; color: #e8e8e8; background: #161616; }
   h1 { font-weight: 500; }
 </style></head>
 <body>
@@ -119,7 +119,9 @@ async function createWindow() {
     minHeight: 640,
     title: "Genesis",
     autoHideMenuBar: true,
+    backgroundColor: "#161616",
     webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
@@ -160,6 +162,22 @@ async function createWindow() {
     void win.loadURL(failureHtml("Il lavoro su questo computer non è partito. Riavvia Genesis."));
   }
 }
+
+ipcMain.handle("pick-folder", async (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const result = await dialog.showOpenDialog(win ?? undefined, {
+    title: "Cartella dei JPEG",
+    properties: ["openDirectory", "createDirectory"],
+  });
+  if (result.canceled || result.filePaths.length === 0) return null;
+  return result.filePaths[0];
+});
+
+ipcMain.handle("open-folder", async (_event, folder) => {
+  if (typeof folder !== "string" || !folder.trim()) return false;
+  const error = await shell.openPath(folder);
+  return error === "";
+});
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {

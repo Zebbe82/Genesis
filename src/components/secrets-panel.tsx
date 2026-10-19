@@ -18,11 +18,15 @@ export function SecretsPanel({ onSaved }: { onSaved: () => void }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [open, setOpen] = useState(true);
 
   useEffect(() => {
     void fetch("/api/secrets", { cache: "no-store" })
       .then((response) => response.json())
-      .then((payload: Saved) => setSaved(payload))
+      .then((payload: Saved) => {
+        setSaved(payload);
+        if (SECRET_FIELDS.every((field) => payload[field.id])) setOpen(false);
+      })
       .catch(() => setSaved(null));
   }, []);
 
@@ -63,16 +67,25 @@ export function SecretsPanel({ onSaved }: { onSaved: () => void }) {
 
   const missing = saved ? SECRET_FIELDS.filter((field) => !saved[field.id]) : SECRET_FIELDS;
 
+  const ready = saved != null && missing.length === 0;
+
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="font-heading text-2xl font-normal">Chiavi su questo computer</CardTitle>
+        <CardTitle>Chiavi</CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
+        <details
+          open={open}
+          onToggle={(event) => setOpen((event.currentTarget as HTMLDetailsElement).open)}
+        >
+          <summary className="cursor-pointer text-sm">
+            {ready ? "Salvate su questo computer" : "OpenRouter e PhotoKeyworder"}
+          </summary>
+          <div className="mt-4 flex flex-col gap-4">
         <p className="text-sm leading-6 text-muted-foreground">
-          OpenRouter paga generazione e cernita. PhotoKeyworder è obbligatorio:
-          senza keywording il lotto non parte e non si scarica. Le chiavi restano
-          nel profilo utente di questo computer, non nell&apos;app.
+          OpenRouter paga generazione e cernita. PhotoKeyworder è obbligatorio.
+          Le chiavi restano nel profilo utente di questo computer.
         </p>
         {saved == null ? <p className="text-sm">Controllo le chiavi salvate…</p> : null}
         {SECRET_FIELDS.map((field) => (
@@ -100,9 +113,11 @@ export function SecretsPanel({ onSaved }: { onSaved: () => void }) {
         ) : null}
         {error ? <p className="text-sm text-destructive">{error}</p> : null}
         {notice ? <p className="text-sm">{notice}</p> : null}
-        <Button type="button" className="h-10 w-full sm:w-fit" disabled={saving} onClick={() => void save()}>
+        <Button type="button" className="h-10 w-full" disabled={saving} onClick={() => void save()}>
           {saving ? "Salvo…" : "Salva le chiavi"}
         </Button>
+          </div>
+        </details>
       </CardContent>
     </Card>
   );

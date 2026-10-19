@@ -2,12 +2,13 @@ import { briefIssues } from "@/lib/brief";
 import { createJob, listJobSummaries } from "@/lib/db";
 import { MAX_TARGET, SAFETY_MULTIPLIER } from "@/lib/models";
 import { chatText, extractJson, openRouterConfigured } from "@/lib/openrouter";
-import { buildPlan, localAxes, type Axes } from "@/lib/planner";
+import { buildPlan, clampVariety, localAxes, type Axes } from "@/lib/planner";
 import { startBlocker } from "@/lib/preflight";
 import { providerForModel } from "@/lib/providers";
 import { redactSecrets } from "@/lib/redact";
 import { clampLongSide } from "@/lib/ratios";
 import { kickJob } from "@/lib/runner";
+import { readLocalSettings } from "@/lib/settings";
 import type { Brief } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -85,6 +86,7 @@ async function createBatch(request: Request) {
     brief?: unknown;
     modelId?: string;
     longSide?: number;
+    variety?: number;
   } | null;
 
   const orderText = body?.orderText?.trim() ?? "";
@@ -111,6 +113,12 @@ async function createBatch(request: Request) {
       { status: 400 },
     );
   }
+  if (!readLocalSettings().outputFolder) {
+    return Response.json(
+      { error: "Scegli la cartella dove salvare i JPEG." },
+      { status: 400 },
+    );
+  }
   const blocked = await startBlocker(model.id, targetCount);
   if (blocked) {
     return Response.json({ error: blocked }, { status: 400 });
@@ -118,7 +126,13 @@ async function createBatch(request: Request) {
 
   const safetyCap = targetCount * SAFETY_MULTIPLIER;
   const axes = await axesFor(brief);
-  const plan = buildPlan({ brief, modelId: model.id, safetyCap, axes });
+  const plan = buildPlan({
+    brief,
+    modelId: model.id,
+    safetyCap,
+    axes,
+    variety: clampVariety(Number(body?.variety ?? 1)),
+  });
   const id = crypto.randomUUID();
   createJob({
     id,

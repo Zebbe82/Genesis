@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { OutputFolderBar } from "@/components/output-folder-bar";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
@@ -26,6 +27,7 @@ export function JobView({ id }: { id: string }) {
   const [job, setJob] = useState<JobView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [keywording, setKeywording] = useState(false);
+  const [folder, setFolder] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const response = await fetch(`/api/jobs/${id}`, { cache: "no-store" });
@@ -56,6 +58,10 @@ export function JobView({ id }: { id: string }) {
     }
 
     void tick();
+    void fetch("/api/settings", { cache: "no-store" })
+      .then((response) => response.json())
+      .then((payload: { outputFolder?: string | null }) => setFolder(payload.outputFolder ?? null))
+      .catch(() => setFolder(null));
     return () => {
       stop = true;
       if (timer) clearTimeout(timer);
@@ -90,10 +96,10 @@ export function JobView({ id }: { id: string }) {
   }
 
   if (error && !job) {
-    return <p className="mx-auto max-w-5xl px-4 py-10 text-sm">{error}</p>;
+    return <p className="mx-auto max-w-md px-4 py-10 text-sm">{error}</p>;
   }
   if (!job) {
-    return <p className="mx-auto max-w-5xl px-4 py-10 text-sm">Carico il lotto…</p>;
+    return <p className="mx-auto max-w-md px-4 py-10 text-sm">Carico il lotto…</p>;
   }
 
   const percent = Math.min(100, Math.round((job.keptCount / Math.max(1, job.targetCount)) * 100));
@@ -103,7 +109,7 @@ export function JobView({ id }: { id: string }) {
   const readyToDownload = keywordsReady && agencyReady;
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-8 sm:px-6">
+    <div className="mx-auto flex w-full max-w-md flex-col gap-6 px-4 pb-10">
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="secondary">{STATUS_LABEL[job.status]}</Badge>
@@ -142,7 +148,9 @@ export function JobView({ id }: { id: string }) {
       <section className="flex flex-col gap-3 rounded-xl bg-secondary/60 p-4">
         <h2 className="font-heading text-xl">PhotoKeyworder</h2>
         <p className="text-sm leading-6 text-muted-foreground">
-          Il keywording è obbligatorio. Il CSV si apre quando ogni tenuta ha titolo e parole chiave. Lo ZIP si apre dopo l&apos;ingrandimento locale.
+          Il keywording è obbligatorio. I JPEG per l&apos;agenzia finiscono nella cartella scelta, dopo
+          il keywording e l&apos;ingrandimento locale. Il CSV si apre quando ogni tenuta ha titolo e
+          parole chiave.
         </p>
         {job.keywordStatus === "missing_token" ? (
           <p className="text-sm leading-6">Manca il token PhotoKeyworder su questo computer.</p>
@@ -186,17 +194,6 @@ export function JobView({ id }: { id: string }) {
               : "Manda le tenute a PhotoKeyworder"}
           </Button>
           <a
-            href={readyToDownload ? `/api/jobs/${id}/zip` : undefined}
-            aria-disabled={!readyToDownload}
-            className={cn(
-              buttonVariants({ variant: "outline", size: "lg" }),
-              "h-10",
-              !readyToDownload && "pointer-events-none opacity-50",
-            )}
-          >
-            Scarica ZIP delle tenute
-          </a>
-          <a
             href={keywordsReady ? `/api/jobs/${id}/csv` : undefined}
             aria-disabled={!keywordsReady}
             className={cn(
@@ -208,6 +205,7 @@ export function JobView({ id }: { id: string }) {
             Scarica CSV
           </a>
         </div>
+        <OutputFolderBar folder={folder} onFolder={setFolder} />
       </section>
 
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
@@ -217,7 +215,7 @@ export function JobView({ id }: { id: string }) {
           Ancora nessuna immagine. La prima è in generazione.
         </p>
       ) : (
-        <ul className="grid gap-4 sm:grid-cols-2">
+        <ul className="grid gap-4">
           {job.images.map((image) => (
             <li key={image.id} className="overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">
               {image.verdict === "error" ? (
