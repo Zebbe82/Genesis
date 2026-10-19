@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { CLEAR_KEEP_REASON, isParserMiss } from "./cull-reason";
 import { getModel } from "./models";
+import { currentUpscale } from "./upscale-progress";
 import type {
   Brief,
   JobImage,
@@ -387,6 +388,7 @@ export function toJobView(row: JobRow): JobView {
     createdAt: fresh.created_at,
     updatedAt: fresh.updated_at,
     images: listImages(fresh.id),
+    upscale: currentUpscale(fresh.id),
   };
 }
 

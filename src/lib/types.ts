@@ -77,6 +77,8 @@ export type JobView = {
   createdAt: string;
   updatedAt: string;
   images: JobImage[];
+  /** Set only while a local upscale is running. Absent during generation. */
+  upscale: { done: number; total: number } | null;
 };
 
 export type JobSummary = {

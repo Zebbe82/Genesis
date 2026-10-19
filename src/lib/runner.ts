@@ -30,6 +30,7 @@ import { redactSecrets } from "./redact";
 import { clampLongSide, explicitAspectRatio } from "./ratios";
 import { readLocalSettings, agencyExportName, publishAgencyJpeg } from "./settings";
 import { NOT_THE_AGENCY_FILE, UpscaleError, VULKAN_MISSING, upscaleToAgency } from "./upscale";
+import { beginUpscale, endUpscale } from "./upscale-progress";
 import type { JobRow } from "./db";
 import type { PhotoKeyworderMetadata } from "./photokeyworder";
 
@@ -287,6 +288,11 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
         continue;
       }
 
+      const finished = images.filter((item) => {
+        const stored = getImageRow(item.id);
+        return Boolean(stored?.agency_rel && fs.existsSync(absoluteImagePath(stored.agency_rel)));
+      }).length;
+      beginUpscale(jobId, finished, images.length);
       try {
         await upscaleToAgency(absolute, absoluteImagePath(agencyRel), meta);
         publishAgencyJpeg(
@@ -302,6 +308,8 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
             ? error.message
             : clientError(error, `Ingrandimento locale non riuscito. ${NOT_THE_AGENCY_FILE}`);
         if (lastError === VULKAN_MISSING) break;
+      } finally {
+        endUpscale(jobId);
       }
     }
 

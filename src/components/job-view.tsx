@@ -93,10 +93,10 @@ export function JobView({ id }: { id: string }) {
   }
 
   if (error && !job) {
-    return <p className="mx-auto max-w-md px-4 py-10 text-sm">{error}</p>;
+    return <p className="px-4 py-10 text-sm sm:px-6">{error}</p>;
   }
   if (!job) {
-    return <p className="mx-auto max-w-md px-4 py-10 text-sm">Carico il lotto…</p>;
+    return <p className="px-4 py-10 text-sm sm:px-6">Carico il lotto…</p>;
   }
 
   const percent = Math.min(100, Math.round((job.keptCount / Math.max(1, job.targetCount)) * 100));
@@ -104,9 +104,12 @@ export function JobView({ id }: { id: string }) {
   const keywordsReady = keptAreKeyworded(job.images);
   const agencyReady = keptAreUpscaled(job.images);
   const readyToDownload = keywordsReady && agencyReady;
+  const upscale = job.upscale;
+  const upscalePercent =
+    upscale && upscale.total > 0 ? Math.round((upscale.done / upscale.total) * 100) : 0;
 
   return (
-    <div className="mx-auto flex w-full max-w-md flex-col gap-6 px-4 pb-10">
+    <div className="flex w-full flex-col gap-6 px-4 pb-10 sm:px-6">
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="secondary">{STATUS_LABEL[job.status]}</Badge>
@@ -207,16 +210,36 @@ export function JobView({ id }: { id: string }) {
 
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
 
+      {upscale ? (
+        <section
+          aria-live="polite"
+          className="rounded-xl border border-border bg-card px-4 py-4"
+        >
+          <div className="mb-3 flex items-center justify-between gap-4">
+            <p className="text-base font-medium">Ingrandimento in corso</p>
+            <p className="shrink-0 text-sm tabular-nums text-muted-foreground">
+              {upscale.done} di {upscale.total}
+            </p>
+          </div>
+          <div className="h-2.5 overflow-hidden rounded-full bg-muted">
+            <div
+              className="h-full rounded-full bg-foreground/80 transition-all"
+              style={{ width: `${upscalePercent}%` }}
+            />
+          </div>
+        </section>
+      ) : null}
+
       {job.images.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           Ancora nessuna immagine. La prima è in generazione.
         </p>
       ) : (
-        <ul className="grid gap-4">
+        <ul className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
           {job.images.map((image) => {
             const verdict = image.verdict === "reject" && isParserMiss(image.reason) ? "keep" : image.verdict;
             return (
-            <li key={image.id} className="overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">
+            <li key={image.id} className="overflow-hidden rounded-xl border border-border bg-card">
               {verdict === "error" ? (
                 <div className="flex min-h-40 items-center justify-center bg-muted px-4 text-center text-sm text-muted-foreground">
                   Generazione non riuscita
@@ -227,12 +250,15 @@ export function JobView({ id }: { id: string }) {
                 <img
                   src={`/api/images/${image.id}`}
                   alt={image.title || visibleReason(image.reason) || "Immagine del lotto"}
-                  className={`w-full bg-muted ${verdict === "reject" ? "opacity-80" : ""}`}
+                  className={`aspect-[4/3] w-full object-cover bg-muted ${verdict === "reject" ? "opacity-80" : ""}`}
                 />
               )}
               <div className="flex flex-col gap-3 p-4">
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant={verdict === "keep" ? "default" : verdict === "reject" ? "destructive" : "outline"}>
+                  <Badge
+                    variant={verdict === "keep" ? "default" : verdict === "reject" ? "destructive" : "outline"}
+                    className={verdict === "keep" ? "border-transparent bg-emerald-800 text-emerald-50" : undefined}
+                  >
                     {verdict === "keep" ? "Tenuta" : verdict === "reject" ? "Scartata" : "Errore"}
                   </Badge>
                   <span className="text-xs text-muted-foreground">

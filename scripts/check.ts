@@ -7,7 +7,7 @@ import { parseOrderLocally, constraintSentences } from "../src/lib/brief";
 import { buildPlan, localAxes } from "../src/lib/planner";
 import { fitToRatio } from "../src/lib/crop";
 import { CLEAR_KEEP_REASON, shownCullReason } from "../src/lib/cull-reason";
-import { createJob, getImageRow, getJobRow, healParserMisses, insertImage, saveImageAgency } from "../src/lib/db";
+import { createJob, getImageRow, getJobRow, healParserMisses, insertImage, saveImageAgency, toJobView } from "../src/lib/db";
 import { imageProvider, imageProviders } from "../src/lib/providers";
 import {
   MODELS,
@@ -21,6 +21,7 @@ import {
 import { openRouterAuthFailure, outputResolution } from "../src/lib/openrouter";
 import { compoundKeywordsValue, photoKeyworderAuthFailure } from "../src/lib/photokeyworder";
 import { interpretReview } from "../src/lib/qa";
+import { beginUpscale, currentUpscale, endUpscale } from "../src/lib/upscale-progress";
 import { generationBlocker, keywordBlocker } from "../src/lib/preflight";
 import { redactSecrets } from "../src/lib/redact";
 import { saveSecrets, secretStatus } from "../src/lib/secrets";
@@ -153,6 +154,13 @@ assert.equal(
   CLEAR_KEEP_REASON,
 );
 assert.equal(shownCullReason("La mano ha sei dita."), "La mano ha sei dita.");
+assert.equal(currentUpscale("upscale-bar"), null);
+beginUpscale("upscale-bar", 2, 5);
+assert.deepEqual(currentUpscale("upscale-bar"), { done: 2, total: 5 });
+beginUpscale("upscale-bar", 0, 0);
+assert.deepEqual(currentUpscale("upscale-bar"), { done: 2, total: 5 });
+endUpscale("upscale-bar");
+assert.equal(currentUpscale("upscale-bar"), null);
 assert.equal(/verdetto incompleto|cernita non riuscita/i.test(CLEAR_KEEP_REASON), false);
 
 assert.equal(generationTier(getModel("black-forest-labs/flux-3-image")), "1.5K");
@@ -449,6 +457,10 @@ async function main() {
   assert.equal(getImageRow("img-real-reject")?.reason, "La mano ha sei dita.");
   assert.equal(getJobRow(jobId)?.kept_count, beforeKept + 1);
   assert.equal(healParserMisses(jobId), 0);
+  beginUpscale(jobId, 2, 5);
+  assert.deepEqual(toJobView(getJobRow(jobId)!).upscale, { done: 2, total: 5 });
+  endUpscale(jobId);
+  assert.equal(toJobView(getJobRow(jobId)!).upscale, null);
 
   const slot = plan.find((item) => item.requestedRatio === "32:9");
   assert.ok(slot);
