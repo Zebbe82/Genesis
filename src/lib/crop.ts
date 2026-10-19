@@ -1,6 +1,15 @@
 import sharp from "sharp";
 import { clampLongSide, normalizeRatio, pixelSize, ratioValue } from "./ratios";
 
+/** Model pixels as JPEG, with no resize and no crop. */
+export async function engineJpeg(input: Buffer): Promise<Buffer> {
+  return sharp(input, { failOn: "none" }).rotate().jpeg({ quality: 95 }).toBuffer();
+}
+
+export function engineFileRel(fileRel: string): string {
+  return fileRel.replace(/\.jpe?g$/i, "-engine.jpg");
+}
+
 export async function fitToRatio(
   input: Buffer,
   ratio: string,

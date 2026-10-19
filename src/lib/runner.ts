@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { fitToRatio } from "./crop";
+import { engineFileRel, engineJpeg, fitToRatio } from "./crop";
 import {
   absoluteImagePath,
   dataDir,
@@ -150,6 +150,7 @@ async function runJob(jobId: string): Promise<void> {
       const relative = path.join("jobs", jobId, `${imageId}.jpg`);
       const absolute = absoluteImagePath(relative);
       fs.mkdirSync(path.dirname(absolute), { recursive: true });
+      fs.writeFileSync(absoluteImagePath(engineFileRel(relative)), await engineJpeg(raw));
       fs.writeFileSync(absolute, fitted.jpeg);
 
       const review = await reviewImage(fitted.jpeg, readBrief(row));

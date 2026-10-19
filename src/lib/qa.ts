@@ -15,6 +15,8 @@ Reject when you can see any of these:
 - broken, melted, or asymmetrical faces
 - nonsense, garbled, or unintended text
 - incoherent, melted, or impossible objects
+- an object that floats or hovers when it should rest on a surface. A conductor's baton in front of a music stand, not touching it, is a reject. Example reason: "La bacchetta è sospesa, non appoggia sul leggio."
+- a musical instrument built wrong. A piano whose black keys do not follow the real groups of two and three is a reject. Example reason: "I tasti neri del pianoforte non seguono lo schema giusto."
 The user message states whether a full border and an empty center are required.
 If a border is required, reject unless a border is visible on all four sides.
 If an empty center is required, reject unless the middle of the image is free of subjects and busy detail.
@@ -40,7 +42,7 @@ const ENGLISH_OR_FIELD =
   /\b(verdict|reason|verdetto|motivo|json|keep|reject|null|undefined|error|parser|incomplete|failed|failure|extra|missing|fingers?|limbs?|melted|garbled|asymmetrical|asymmetric|border|copyspace|hands?|faces?|text|objects?|image|broken|nonsense|unintended|visible|clear|problem|the|and|with|left|right)\b/i;
 
 const ITALIAN =
-  /[àèéìòù]|\b(dita|dito|visi|viso|faccia|testo|bordo|bordi|centro|mano|mani|braccio|braccia|gamba|gambe|oggetto|oggetti|deformato|deformata|illeggibile|arti|arto|sciolto|sciolta|manca|mancano|troppo|mancante|mancanti|vedono|vede|lato|lati|vuoto|vuota|vuoti|sei|cinque|nessun|nessuna|problema|difetto|difetti|anomalia|immagine|visibile|destra|sinistra|sembra|senza|anche|questa|questo|quella|quello)\b/i;
+  /[àèéìòù]|\b(dita|dito|visi|viso|faccia|testo|bordo|bordi|centro|mano|mani|braccio|braccia|gamba|gambe|oggetto|oggetti|deformato|deformata|illeggibile|arti|arto|sciolto|sciolta|manca|mancano|troppo|mancante|mancanti|vedono|vede|lato|lati|vuoto|vuota|vuoti|sei|cinque|nessun|nessuna|problema|difetto|difetti|anomalia|immagine|visibile|destra|sinistra|sembra|senza|anche|questa|questo|quella|quello|bacchetta|sospesa|sospeso|appoggia|leggio|tasti|pianoforte|schema|strumento)\b/i;
 
 function verdictFromWord(value: string): "keep" | "reject" | null {
   const word = value.trim().toLowerCase().replace(/[.!?]+$/g, "");
@@ -79,6 +81,15 @@ export function plainItalianReason(raw: string): string | null {
 
 function italianDefect(raw: string): string | null {
   const text = raw.toLowerCase();
+  if (/bacchetta|\bbaton\b|leggio|music stand/.test(text)) {
+    return "La bacchetta è sospesa, non appoggia sul leggio.";
+  }
+  if (/pianoforte|\bpiano\b|black keys|tasti neri/.test(text)) {
+    return "I tasti neri del pianoforte non seguono lo schema giusto.";
+  }
+  if (/sospes|floating|hover|non appoggia/.test(text)) {
+    return "Un oggetto è sospeso, non appoggia sulla superficie.";
+  }
   if (/dita|\bdito\b|fingers?/.test(text)) return "Si vedono dita di troppo o dita mancanti.";
   if (/\b(arti|arto|braccio|braccia|gamba|gambe|limbs?)\b/.test(text)) {
     return "Si vedono arti di troppo o arti mancanti.";

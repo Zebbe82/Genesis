@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { exiftool } from "exiftool-vendored";
 import { parseOrderLocally, constraintSentences } from "../src/lib/brief";
 import { buildPlan, localAxes } from "../src/lib/planner";
-import { fitToRatio } from "../src/lib/crop";
+import { engineFileRel, fitToRatio } from "../src/lib/crop";
 import { CLEAR_KEEP_REASON, shownCullReason } from "../src/lib/cull-reason";
 import { createJob, getImageRow, getJobRow, healParserMisses, insertImage, saveImageAgency, toJobView } from "../src/lib/db";
 import { imageProvider, imageProviders } from "../src/lib/providers";
@@ -154,6 +154,25 @@ assert.equal(
   CLEAR_KEEP_REASON,
 );
 assert.equal(shownCullReason("La mano ha sei dita."), "La mano ha sei dita.");
+const baton = "La bacchetta è sospesa, non appoggia sul leggio.";
+const batonReview = interpretReview(`{"verdict":"reject","reason":"${baton}"}`);
+assert.equal(batonReview?.verdict, "reject");
+assert.equal(batonReview?.reason, baton);
+assert.equal(/verdetto incompleto|cernita non riuscita/i.test(batonReview?.reason ?? ""), false);
+const batonEnglish = interpretReview(
+  '{"verdict":"reject","reason":"the conductor baton is floating in front of the music stand"}',
+);
+assert.equal(batonEnglish?.verdict, "reject");
+assert.equal(batonEnglish?.reason, baton);
+assert.equal(customerEnglish.test(batonEnglish?.reason ?? ""), false);
+const piano = interpretReview(
+  '{"verdict":"reject","reason":"the piano black keys do not follow the real pattern"}',
+);
+assert.equal(piano?.verdict, "reject");
+assert.equal(piano?.reason, "I tasti neri del pianoforte non seguono lo schema giusto.");
+assert.equal(customerEnglish.test(piano?.reason ?? ""), false);
+assert.equal(engineFileRel("jobs/a/img.jpg"), "jobs/a/img-engine.jpg");
+assert.equal(engineFileRel("jobs/a/img-agency.jpg").includes("4x"), false);
 assert.equal(currentUpscale("upscale-bar"), null);
 beginUpscale("upscale-bar", 2, 5);
 assert.deepEqual(currentUpscale("upscale-bar"), { done: 2, total: 5 });

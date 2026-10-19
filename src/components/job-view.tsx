@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { ZoomIn } from "lucide-react";
 import { OutputFolderBar } from "@/components/output-folder-bar";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -25,6 +26,8 @@ export function JobView({ id }: { id: string }) {
   const [error, setError] = useState<string | null>(null);
   const [keywording, setKeywording] = useState(false);
   const [folder, setFolder] = useState<string | null>(null);
+  const [inspectId, setInspectId] = useState<string | null>(null);
+  const [inspectSize, setInspectSize] = useState<{ width: number; height: number } | null>(null);
 
   const load = useCallback(async () => {
     const response = await fetch(`/api/jobs/${id}`, { cache: "no-store" });
@@ -64,6 +67,15 @@ export function JobView({ id }: { id: string }) {
       if (timer) clearTimeout(timer);
     };
   }, [load]);
+
+  useEffect(() => {
+    if (!inspectId) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setInspectId(null);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [inspectId]);
 
   async function override(imageId: string, verdict: "keep" | "reject") {
     const response = await fetch(`/api/jobs/${id}/override`, {
@@ -241,17 +253,30 @@ export function JobView({ id }: { id: string }) {
             return (
             <li key={image.id} className="overflow-hidden rounded-xl border border-border bg-card">
               {verdict === "error" ? (
-                <div className="flex min-h-40 items-center justify-center bg-muted px-4 text-center text-sm text-muted-foreground">
+                <div className="flex aspect-[4/3] w-full items-center justify-center bg-black px-4 text-center text-sm text-muted-foreground">
                   Generazione non riuscita
                 </div>
               ) : (
-                // Local files served by the app, not a remote optimizer.
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={`/api/images/${image.id}`}
-                  alt={image.title || visibleReason(image.reason) || "Immagine del lotto"}
-                  className={`aspect-[4/3] w-full object-cover bg-muted ${verdict === "reject" ? "opacity-80" : ""}`}
-                />
+                <button
+                  type="button"
+                  className="group relative block aspect-[4/3] w-full overflow-hidden bg-black"
+                  aria-label="Apri a dimensione reale"
+                  onClick={() => {
+                    setInspectSize(null);
+                    setInspectId(image.id);
+                  }}
+                >
+                  {/* Preview of the generated file, letterboxed in a fixed cell. */}
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={`/api/images/${image.id}`}
+                    alt={image.title || visibleReason(image.reason) || "Immagine del lotto"}
+                    className={`absolute inset-0 h-full w-full object-contain ${verdict === "reject" ? "opacity-80" : ""}`}
+                  />
+                  <span className="pointer-events-none absolute top-2 right-2 flex size-8 items-center justify-center rounded-full bg-black/70 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+                    <ZoomIn className="size-4" aria-hidden />
+                  </span>
+                </button>
               )}
               <div className="flex flex-col gap-3 p-4">
                 <div className="flex flex-wrap items-center gap-2">
@@ -299,6 +324,41 @@ export function JobView({ id }: { id: string }) {
           })}
         </ul>
       )}
+
+      {inspectId ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Immagine a dimensione reale"
+          className="fixed inset-0 z-50 overflow-auto bg-black"
+        >
+          <div className="sticky top-0 z-10 flex justify-end p-3">
+            <button
+              type="button"
+              className="rounded-lg bg-white px-3 py-2 text-sm font-medium text-black"
+              onClick={() => setInspectId(null)}
+            >
+              Chiudi
+            </button>
+          </div>
+          {/* Native pixels of the engine file. No CSS scale, not the 4x JPEG. */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={`/api/images/${inspectId}?source=engine`}
+            alt="File generato, a dimensione reale"
+            className="mx-auto block max-w-none"
+            style={
+              inspectSize
+                ? { width: inspectSize.width, height: inspectSize.height }
+                : undefined
+            }
+            onLoad={(event) => {
+              const img = event.currentTarget;
+              setInspectSize({ width: img.naturalWidth, height: img.naturalHeight });
+            }}
+          />
+        </div>
+      ) : null}
     </div>
   );
 }
