@@ -14,6 +14,14 @@ const STATUS_LABEL = {
   failed: "Interrotto",
 } as const;
 
+function visibleReason(reason: string | null | undefined): string {
+  const text = reason?.trim() ?? "";
+  if (!text || text.toLowerCase() === "null" || text.toLowerCase() === "undefined") {
+    return "Nessun problema rilevato.";
+  }
+  return text;
+}
+
 export function JobView({ id }: { id: string }) {
   const [job, setJob] = useState<JobView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -214,7 +222,7 @@ export function JobView({ id }: { id: string }) {
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={`/api/images/${image.id}`}
-                  alt={image.title || image.reason}
+                  alt={image.title || visibleReason(image.reason) || "Immagine del lotto"}
                   className={`w-full bg-muted ${image.verdict === "reject" ? "opacity-80" : ""}`}
                 />
               )}
@@ -229,7 +237,7 @@ export function JobView({ id }: { id: string }) {
                     {image.verdictSource === "override" ? " · a mano" : ""}
                   </span>
                 </div>
-                <p className="text-sm leading-6">{image.reason}</p>
+                <p className="text-sm leading-6">{visibleReason(image.reason)}</p>
                 {image.title ? (
                   <div className="text-sm leading-6">
                     <p className="font-medium">{image.title}</p>
