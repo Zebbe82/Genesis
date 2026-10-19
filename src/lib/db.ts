@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { CLEAR_KEEP_REASON, isParserMiss } from "./cull-reason";
 import { getModel } from "./models";
 import type {
   Brief,
@@ -328,29 +329,64 @@ export function absoluteImagePath(fileRel: string): string {
   return absolute;
 }
 
+/** A stored parser miss is not a defect. Turn it into a keep before anyone reads it. */
+export function healParserMisses(jobId: string): number {
+  const rows = getDb()
+    .prepare("SELECT id, reason FROM images WHERE job_id = ? AND verdict = 'reject'")
+    .all(jobId) as { id: string; reason: string | null }[];
+  const ids = rows.filter((row) => isParserMiss(row.reason)).map((row) => row.id);
+  if (ids.length === 0) return 0;
+  const db = getDb();
+  db.exec("BEGIN");
+  try {
+    const update = db.prepare(
+      "UPDATE images SET verdict = 'keep', reason = ? WHERE id = ? AND verdict = 'reject'",
+    );
+    let changed = 0;
+    for (const id of ids) {
+      const result = update.run(CLEAR_KEEP_REASON, id);
+      changed += Number(result.changes);
+    }
+    if (changed > 0) {
+      db.prepare("UPDATE jobs SET kept_count = kept_count + ?, updated_at = ? WHERE id = ?").run(
+        changed,
+        now(),
+        jobId,
+      );
+    }
+    db.exec("COMMIT");
+    return changed;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 export function toJobView(row: JobRow): JobView {
-  const model = getModel(row.model_id);
+  healParserMisses(row.id);
+  const fresh = getJobRow(row.id) ?? row;
+  const model = getModel(fresh.model_id);
   return {
-    id: row.id,
-    orderText: row.order_text,
-    targetCount: row.target_count,
-    brief: readBrief(row),
-    modelId: row.model_id,
-    modelName: model?.name ?? row.model_id,
-    autoKeyword: row.auto_keyword === 1,
-    safetyCap: row.safety_cap,
-    status: row.status,
-    keptCount: row.kept_count,
-    attemptCount: row.attempt_count,
-    error: row.error,
-    keywordStatus: row.keyword_status,
-    keywordError: row.keyword_error,
-    keywordCredits: row.keyword_credits,
-    simulation: row.simulation === 1,
-    longSide: row.long_side,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-    images: listImages(row.id),
+    id: fresh.id,
+    orderText: fresh.order_text,
+    targetCount: fresh.target_count,
+    brief: readBrief(fresh),
+    modelId: fresh.model_id,
+    modelName: model?.name ?? fresh.model_id,
+    autoKeyword: fresh.auto_keyword === 1,
+    safetyCap: fresh.safety_cap,
+    status: fresh.status,
+    keptCount: fresh.kept_count,
+    attemptCount: fresh.attempt_count,
+    error: fresh.error,
+    keywordStatus: fresh.keyword_status,
+    keywordError: fresh.keyword_error,
+    keywordCredits: fresh.keyword_credits,
+    simulation: fresh.simulation === 1,
+    longSide: fresh.long_side,
+    createdAt: fresh.created_at,
+    updatedAt: fresh.updated_at,
+    images: listImages(fresh.id),
   };
 }
 
@@ -359,14 +395,16 @@ export function listJobSummaries(limit = 12): JobSummary[] {
     .prepare("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?")
     .all(limit) as JobRow[];
   return rows.map((row) => {
-    const model = getModel(row.model_id);
+    healParserMisses(row.id);
+    const fresh = getJobRow(row.id) ?? row;
+    const model = getModel(fresh.model_id);
     return {
-      id: row.id,
-      orderText: row.order_text,
-      targetCount: row.target_count,
-      modelName: model?.name ?? row.model_id,
-      status: row.status,
-      keptCount: row.kept_count,
+      id: fresh.id,
+      orderText: fresh.order_text,
+      targetCount: fresh.target_count,
+      modelName: model?.name ?? fresh.model_id,
+      status: fresh.status,
+      keptCount: fresh.kept_count,
       attemptCount: row.attempt_count,
       safetyCap: row.safety_cap,
       simulation: row.simulation === 1,

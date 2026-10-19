@@ -6,7 +6,8 @@ import { exiftool } from "exiftool-vendored";
 import { parseOrderLocally, constraintSentences } from "../src/lib/brief";
 import { buildPlan, localAxes } from "../src/lib/planner";
 import { fitToRatio } from "../src/lib/crop";
-import { createJob, getImageRow, getJobRow, insertImage, saveImageAgency } from "../src/lib/db";
+import { CLEAR_KEEP_REASON, shownCullReason } from "../src/lib/cull-reason";
+import { createJob, getImageRow, getJobRow, healParserMisses, insertImage, saveImageAgency } from "../src/lib/db";
 import { imageProvider, imageProviders } from "../src/lib/providers";
 import {
   MODELS,
@@ -19,6 +20,7 @@ import {
 } from "../src/lib/models";
 import { openRouterAuthFailure, outputResolution } from "../src/lib/openrouter";
 import { compoundKeywordsValue, photoKeyworderAuthFailure } from "../src/lib/photokeyworder";
+import { interpretReview } from "../src/lib/qa";
 import { generationBlocker, keywordBlocker } from "../src/lib/preflight";
 import { redactSecrets } from "../src/lib/redact";
 import { saveSecrets, secretStatus } from "../src/lib/secrets";
@@ -116,6 +118,43 @@ assert.equal(clampLongSide(900), 1200);
 assert.equal(clampLongSide(1400), 1400);
 assert.equal(clampLongSide(2000), 1500);
 assert.equal(clampLongSide(Number.NaN), 1200);
+const customerEnglish = /\b(extra|missing|fingers?|hands?|verdict|reason|json|incomplete|failed|error|border|text|face)\b/i;
+const keptClean = interpretReview('{"verdict":"keep","reason":"Nessun problema visibile."}');
+assert.equal(keptClean?.verdict, "keep");
+assert.equal(customerEnglish.test(keptClean?.reason ?? ""), false);
+const keptWord = interpretReview("tieni");
+assert.equal(keptWord?.verdict, "keep");
+assert.equal(keptWord?.reason, CLEAR_KEEP_REASON);
+assert.equal(interpretReview("sì")?.verdict, "keep");
+assert.equal(interpretReview("scarta"), null);
+assert.equal(interpretReview('{"verdict":"reject","reason":""}'), null);
+assert.equal(
+  interpretReview('{"verdict":"reject","reason":"Cernita non riuscita: Verdetto incompleto"}'),
+  null,
+);
+const fingers = interpretReview('{"verdict":"reject","reason":"extra fingers on the left hand"}');
+assert.equal(fingers?.verdict, "reject");
+assert.match(fingers?.reason ?? "", /dita/);
+assert.equal(customerEnglish.test(fingers?.reason ?? ""), false);
+const loose = interpretReview('{"verdetto":"scarta","motivo":"La mano ha sei dita."}');
+assert.equal(loose?.verdict, "reject");
+assert.match(loose?.reason ?? "", /sei dita/);
+assert.equal(customerEnglish.test(loose?.reason ?? ""), false);
+const prose = interpretReview("No. Manca il bordo sul lato sinistro.");
+assert.equal(prose?.verdict, "reject");
+assert.match(prose?.reason ?? "", /bordo/);
+assert.equal(customerEnglish.test(prose?.reason ?? ""), false);
+const messy = interpretReview("verdetto: scarta\nmotivo: Il viso è deformato.");
+assert.equal(messy?.verdict, "reject");
+assert.match(messy?.reason ?? "", /viso/);
+assert.equal(interpretReview("non capisco questa risposta"), null);
+assert.equal(
+  shownCullReason("Cernita non riuscita: Verdetto incompleto"),
+  CLEAR_KEEP_REASON,
+);
+assert.equal(shownCullReason("La mano ha sei dita."), "La mano ha sei dita.");
+assert.equal(/verdetto incompleto|cernita non riuscita/i.test(CLEAR_KEEP_REASON), false);
+
 assert.equal(generationTier(getModel("black-forest-labs/flux-3-image")), "1.5K");
 assert.notEqual(generationTier(getModel("black-forest-labs/flux-3-image")), "2K");
 assert.equal(compoundKeywordsValue(false), "0");
@@ -374,6 +413,42 @@ async function main() {
   assert.equal(getImageRow(imageId)?.agency_rel ?? null, null);
   saveImageAgency(imageId, "jobs/job-long-side/img-agency-agency.jpg");
   assert.equal(getImageRow(imageId)?.agency_rel, "jobs/job-long-side/img-agency-agency.jpg");
+  const beforeKept = getJobRow(jobId)?.kept_count ?? 0;
+  insertImage({
+    id: "img-parser-miss",
+    jobId,
+    slotIndex: 1,
+    prompt: "a quiet market stall",
+    style: "photo",
+    requestedRatio: "3:2",
+    generateRatio: "3:2",
+    cropped: false,
+    fileRel: "jobs/job-long-side/img-parser-miss.jpg",
+    verdict: "reject",
+    verdictSource: "qa",
+    reason: "Cernita non riuscita: Verdetto incompleto",
+  });
+  insertImage({
+    id: "img-real-reject",
+    jobId,
+    slotIndex: 2,
+    prompt: "a quiet market stall",
+    style: "photo",
+    requestedRatio: "3:2",
+    generateRatio: "3:2",
+    cropped: false,
+    fileRel: "jobs/job-long-side/img-real-reject.jpg",
+    verdict: "reject",
+    verdictSource: "qa",
+    reason: "La mano ha sei dita.",
+  });
+  assert.equal(healParserMisses(jobId), 1);
+  assert.equal(getImageRow("img-parser-miss")?.verdict, "keep");
+  assert.equal(getImageRow("img-parser-miss")?.reason, CLEAR_KEEP_REASON);
+  assert.equal(getImageRow("img-real-reject")?.verdict, "reject");
+  assert.equal(getImageRow("img-real-reject")?.reason, "La mano ha sei dita.");
+  assert.equal(getJobRow(jobId)?.kept_count, beforeKept + 1);
+  assert.equal(healParserMisses(jobId), 0);
 
   const slot = plan.find((item) => item.requestedRatio === "32:9");
   assert.ok(slot);

@@ -5,6 +5,7 @@ import { OutputFolderBar } from "@/components/output-folder-bar";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
+import { isParserMiss, shownCullReason } from "@/lib/cull-reason";
 import { keptAreKeyworded, keptAreUpscaled } from "@/lib/delivery";
 import { cn } from "cn";
 import type { JobView } from "@/lib/types";
@@ -16,11 +17,7 @@ const STATUS_LABEL = {
 } as const;
 
 function visibleReason(reason: string | null | undefined): string {
-  const text = reason?.trim() ?? "";
-  if (!text || text.toLowerCase() === "null" || text.toLowerCase() === "undefined") {
-    return "Nessun problema rilevato.";
-  }
-  return text;
+  return shownCullReason(reason);
 }
 
 export function JobView({ id }: { id: string }) {
@@ -216,9 +213,11 @@ export function JobView({ id }: { id: string }) {
         </p>
       ) : (
         <ul className="grid gap-4">
-          {job.images.map((image) => (
+          {job.images.map((image) => {
+            const verdict = image.verdict === "reject" && isParserMiss(image.reason) ? "keep" : image.verdict;
+            return (
             <li key={image.id} className="overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">
-              {image.verdict === "error" ? (
+              {verdict === "error" ? (
                 <div className="flex min-h-40 items-center justify-center bg-muted px-4 text-center text-sm text-muted-foreground">
                   Generazione non riuscita
                 </div>
@@ -228,13 +227,13 @@ export function JobView({ id }: { id: string }) {
                 <img
                   src={`/api/images/${image.id}`}
                   alt={image.title || visibleReason(image.reason) || "Immagine del lotto"}
-                  className={`w-full bg-muted ${image.verdict === "reject" ? "opacity-80" : ""}`}
+                  className={`w-full bg-muted ${verdict === "reject" ? "opacity-80" : ""}`}
                 />
               )}
               <div className="flex flex-col gap-3 p-4">
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant={image.verdict === "keep" ? "default" : image.verdict === "reject" ? "destructive" : "outline"}>
-                    {image.verdict === "keep" ? "Tenuta" : image.verdict === "reject" ? "Scartata" : "Errore"}
+                  <Badge variant={verdict === "keep" ? "default" : verdict === "reject" ? "destructive" : "outline"}>
+                    {verdict === "keep" ? "Tenuta" : verdict === "reject" ? "Scartata" : "Errore"}
                   </Badge>
                   <span className="text-xs text-muted-foreground">
                     {image.style === "photo" ? "Foto" : "Illustrazione"} · {image.requestedRatio}
@@ -254,12 +253,12 @@ export function JobView({ id }: { id: string }) {
                     ) : null}
                   </div>
                 ) : null}
-                {image.verdict === "reject" ? (
+                {verdict === "reject" ? (
                   <Button type="button" variant="outline" onClick={() => void override(image.id, "keep")}>
                     Tieni comunque
                   </Button>
                 ) : null}
-                {image.verdict === "keep" ? (
+                {verdict === "keep" ? (
                   <Button type="button" variant="ghost" onClick={() => void override(image.id, "reject")}>
                     Scarta comunque
                   </Button>
@@ -270,7 +269,8 @@ export function JobView({ id }: { id: string }) {
                 </details>
               </div>
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
     </div>
