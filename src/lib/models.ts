@@ -54,7 +54,7 @@ export const MODELS: readonly StockModel[] = [
     ],
     resolution: "2K",
     usdPerImage: 0.1,
-    priceNote: "2K, prezzo per immagine su OpenRouter (15 ott 2026).",
+    priceNote: "Prezzo per immagine su OpenRouter (15 ott 2026).",
   },
   {
     id: "recraft/recraft-v4.1-pro",
@@ -80,6 +80,17 @@ export const MODELS: readonly StockModel[] = [
 
 export function getModel(id: string): StockModel | undefined {
   return MODELS.find((model) => model.id === id);
+}
+
+/**
+ * Tier sent to OpenRouter. A catalog value of 2K or 4K is lowered to 1.5K
+ * so this control never asks the provider for 2K. Sharp then fits the long side.
+ */
+export function generationTier(model: { resolution?: string } | undefined): string | undefined {
+  const value = model?.resolution?.trim();
+  if (!value) return undefined;
+  if (/^(2k|4k)$/i.test(value)) return "1.5K";
+  return value;
 }
 
 export function suggestModelId(brief: Brief): string {

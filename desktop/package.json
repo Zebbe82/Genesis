@@ -1,8 +1,8 @@
 {
   "name": "lotto-desktop",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
-  "description": "Lotto desktop app. Keys stay in the OS user-data folder, not in this package.",
+  "description": "Genesis desktop app. Keys stay in the OS user-data folder, not in this package.",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
@@ -18,7 +18,7 @@
   },
   "build": {
     "appId": "app.lotto.desktop",
-    "productName": "Lotto",
+    "productName": "Genesis",
     "asar": true,
     "directories": {
       "output": "dist"
@@ -38,7 +38,7 @@
       }
     ],
     "portable": {
-      "artifactName": "Lotto-${version}-win-portable.exe"
+      "artifactName": "Genesis-${version}-win-portable.exe"
     },
     "win": {
       "target": [

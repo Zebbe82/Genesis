@@ -7,10 +7,11 @@ import { parseOrderLocally, constraintSentences } from "../src/lib/brief";
 import { buildPlan } from "../src/lib/planner";
 import { fitToRatio } from "../src/lib/crop";
 import { imageProvider, imageProviders } from "../src/lib/providers";
-import { previewRatio } from "../src/lib/models";
+import { generationTier, getModel, previewRatio } from "../src/lib/models";
+import { outputResolution } from "../src/lib/openrouter";
 import { redactSecrets } from "../src/lib/redact";
 import { saveSecrets, secretStatus } from "../src/lib/secrets";
-import { explicitAspectRatio } from "../src/lib/ratios";
+import { clampLongSide, explicitAspectRatio } from "../src/lib/ratios";
 import { simulateImage } from "../src/lib/simulate";
 import { writeStockMetadata } from "../src/lib/metadata";
 
@@ -74,10 +75,21 @@ for (const slot of plan) {
   assert.match(slot.prompt, /Correct anatomy only/);
   assert.match(slot.prompt, /No text, letters/);
   assert.equal(explicitAspectRatio(slot.requestedRatio), slot.requestedRatio);
+  assert.equal(explicitAspectRatio(slot.generateRatio), slot.generateRatio);
   assert.notEqual(slot.requestedRatio.toLowerCase(), "auto");
+  assert.notEqual(slot.generateRatio.toLowerCase(), "auto");
 }
 assert.equal(explicitAspectRatio("32:9"), "32:9");
 assert.throws(() => explicitAspectRatio("auto"));
+assert.equal(clampLongSide(900), 1200);
+assert.equal(clampLongSide(1400), 1400);
+assert.equal(clampLongSide(2000), 1500);
+assert.equal(clampLongSide(Number.NaN), 1200);
+assert.equal(generationTier(getModel("black-forest-labs/flux-3-image")), "1.5K");
+assert.notEqual(generationTier(getModel("black-forest-labs/flux-3-image")), "2K");
+assert.equal(outputResolution("1.5K"), "1.5K");
+assert.throws(() => outputResolution("2K"));
+assert.throws(() => outputResolution("4K"));
 assert.throws(() => explicitAspectRatio("Auto"));
 assert.throws(() => explicitAspectRatio(""));
 const framed = constraintSentences(
@@ -127,10 +139,12 @@ async function main() {
   const slot = plan.find((item) => item.requestedRatio === "32:9");
   assert.ok(slot);
   const raw = await simulateImage(slot, christmas);
-  const fitted = await fitToRatio(raw, "32:9");
+  const fitted = await fitToRatio(raw, "32:9", 1400);
   assert.equal(fitted.cropped, true);
   const ratio = fitted.width / fitted.height;
   assert.ok(Math.abs(ratio - 32 / 9) < 0.02, `ratio ${ratio}`);
+  assert.equal(Math.max(fitted.width, fitted.height), 1400);
+  assert.ok(Math.max(fitted.width, fitted.height) <= 1500);
 
   const file = path.join(os.tmpdir(), `lotto-meta-${Date.now()}.jpg`);
   fs.writeFileSync(file, fitted.jpeg);

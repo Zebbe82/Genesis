@@ -14,7 +14,7 @@ const heading = Fraunces({
 });
 
 export const metadata: Metadata = {
-  title: "Lotto — immagini stock",
+  title: "Genesis — immagini stock",
   description:
     "Lotti di immagini stock senza presidio: lettura dell'ordine, generazione, cernita e keywording.",
 };

@@ -72,6 +72,7 @@ export type JobView = {
   keywordError: string | null;
   keywordCredits: number | null;
   simulation: boolean;
+  longSide: number;
   createdAt: string;
   updatedAt: string;
   images: JobImage[];

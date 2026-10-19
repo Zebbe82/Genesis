@@ -31,6 +31,7 @@ export type JobRow = {
   keyword_credits: number | null;
   simulation: number;
   plan_json: string;
+  long_side: number;
   created_at: string;
   updated_at: string;
 };
@@ -86,6 +87,7 @@ function openDatabase(): DatabaseSync {
       keyword_credits INTEGER,
       simulation INTEGER NOT NULL,
       plan_json TEXT NOT NULL,
+      long_side INTEGER NOT NULL DEFAULT 1200,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -109,6 +111,10 @@ function openDatabase(): DatabaseSync {
     );
     CREATE INDEX IF NOT EXISTS images_job ON images(job_id, slot_index);
   `);
+  const columns = db.prepare("PRAGMA table_info(jobs)").all() as { name: string }[];
+  if (!columns.some((column) => column.name === "long_side")) {
+    db.exec("ALTER TABLE jobs ADD COLUMN long_side INTEGER NOT NULL DEFAULT 1200");
+  }
   return db;
 }
 
@@ -131,6 +137,7 @@ export function createJob(input: {
   safetyCap: number;
   simulation: boolean;
   plan: PlannedPrompt[];
+  longSide: number;
 }): void {
   const stamp = now();
   getDb()
@@ -138,8 +145,8 @@ export function createJob(input: {
       `INSERT INTO jobs (
         id, order_text, target_count, brief_json, model_id, auto_keyword, safety_cap,
         status, kept_count, attempt_count, keyword_status, simulation, plan_json,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, 'off', ?, ?, ?, ?)`,
+        long_side, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, 'off', ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       input.id,
@@ -151,6 +158,7 @@ export function createJob(input: {
       input.safetyCap,
       input.simulation ? 1 : 0,
       JSON.stringify(input.plan),
+      input.longSide,
       stamp,
       stamp,
     );
@@ -324,6 +332,7 @@ export function toJobView(row: JobRow): JobView {
     keywordError: row.keyword_error,
     keywordCredits: row.keyword_credits,
     simulation: row.simulation === 1,
+    longSide: row.long_side,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     images: listImages(row.id),

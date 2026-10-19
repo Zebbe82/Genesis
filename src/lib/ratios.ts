@@ -8,6 +8,16 @@ export const PRESET_RATIOS = [
   "5:2",
 ] as const;
 
+/** Long side the user can choose. The file never goes past 1500, and this control never asks for 2K. */
+export const MIN_LONG_SIDE = 1200;
+export const MAX_LONG_SIDE = 1500;
+export const DEFAULT_LONG_SIDE = 1200;
+
+export function clampLongSide(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_LONG_SIDE;
+  return Math.min(MAX_LONG_SIDE, Math.max(MIN_LONG_SIDE, Math.round(value)));
+}
+
 /** Above this stretch, the nearest native ratio is far enough to warn. */
 export const FAR_STRETCH = 1.25;
 

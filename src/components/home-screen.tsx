@@ -13,7 +13,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { briefIssues, scaleBrief } from "@/lib/brief";
 import { MAX_TARGET, estimateCost, previewRatio, suggestModelId } from "@/lib/models";
 import { imageCatalog } from "@/lib/providers/catalog";
-import { PRESET_RATIOS, isRatio } from "@/lib/ratios";
+import {
+  MAX_LONG_SIDE,
+  MIN_LONG_SIDE,
+  PRESET_RATIOS,
+  clampLongSide,
+  isRatio,
+} from "@/lib/ratios";
 import type { Brief, JobSummary } from "@/lib/types";
 
 const catalog = imageCatalog.flatMap((provider) =>
@@ -45,6 +51,7 @@ export function HomeScreen() {
   const router = useRouter();
   const [orderText, setOrderText] = useState("");
   const [targetCount, setTargetCount] = useState(8);
+  const [longSide, setLongSide] = useState(MIN_LONG_SIDE);
   const [brief, setBrief] = useState<Brief | null>(null);
   const [parseSource, setParseSource] = useState<"local" | "openrouter" | null>(null);
   const [parseWarning, setParseWarning] = useState<string | null>(null);
@@ -127,6 +134,7 @@ export function HomeScreen() {
           targetCount,
           brief,
           modelId,
+          longSide: clampLongSide(longSide),
         }),
       });
       const payload = (await response.json()) as { id?: string; error?: string };
@@ -155,7 +163,7 @@ export function HomeScreen() {
           Un ordine, poi il lotto lavora da solo.
         </h1>
         <p className="mt-3 text-base leading-7 text-muted-foreground">
-          Scrivi cosa ti serve e quante immagini buone vuoi tenere. Lotto legge
+          Scrivi cosa ti serve e quante immagini buone vuoi tenere. Genesis legge
           tema, mix foto/illustrazione, formati e vincoli, genera prompt diversi
           e scarta quelle che non passano la cernita. Il lotto gira su questo
           computer: tieni l&apos;app aperta.
@@ -203,6 +211,27 @@ export function HomeScreen() {
             <p className="text-sm text-muted-foreground">
               Il lotto continua finché non ne restano altrettante dopo la cernita.
               Il tetto è {targetCount * 3} generazioni.
+            </p>
+          </div>
+          <div className="flex flex-col gap-2 sm:max-w-xs">
+            <Label htmlFor="long-side">Lato lungo</Label>
+            <Input
+              id="long-side"
+              type="number"
+              min={MIN_LONG_SIDE}
+              max={MAX_LONG_SIDE}
+              step={10}
+              value={longSide}
+              onChange={(event) => {
+                const value = Number(event.target.value);
+                if (!Number.isFinite(value)) return;
+                setLongSide(value);
+              }}
+              onBlur={() => setLongSide((current) => clampLongSide(current))}
+              className="h-10"
+            />
+            <p className="text-sm text-muted-foreground">
+              Da {MIN_LONG_SIDE} a {MAX_LONG_SIDE} pixel. Il file non supera {MAX_LONG_SIDE}.
             </p>
           </div>
           <Button
@@ -494,13 +523,13 @@ export function HomeScreen() {
                 note.far ? (
                   <p key={note.ratio} className="rounded-lg bg-destructive/10 px-3 py-2 text-destructive">
                     {note.requested} è lontano da quello che questo modello sa emettere
-                    (il più vicino è {note.generated}). Mandiamo comunque {note.requested}.
-                    Se il file torna diverso, lo ritagliamo al centro e una cornice può stringersi.
+                    (il più vicino è {note.generated}). Mandiamo {note.generated}, poi
+                    ritagliamo a {note.requested} sul lato lungo scelto. Una cornice può stringersi.
                   </p>
                 ) : note.crop ? (
                   <p key={note.ratio} className="text-muted-foreground">
-                    {note.requested} non è nativo (il più vicino è {note.generated}).
-                    Mandiamo comunque {note.requested}. Se il file torna diverso, lo ritagliamo al centro.
+                    {note.requested} non è nativo (il più vicino è {note.generated}). Mandiamo{" "}
+                    {note.generated}, poi ritagliamo a {note.requested} sul lato lungo scelto.
                   </p>
                 ) : null,
               )}

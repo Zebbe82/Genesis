@@ -1,4 +1,4 @@
-# Lotto
+# Genesis
 
 Desktop app for unattended microstock batches. The app runs on the user's computer. There is no central server and no credit ledger.
 
@@ -9,7 +9,7 @@ On first launch the user pastes two keys. They are saved in the OS user-data fol
 1. OpenRouter key. It pays for image generation and for culling.
 2. PhotoKeyworder token. Keywording is mandatory. A batch will not start without it, and the ZIP and CSV stay blocked until every kept image is keyworded.
 
-Before a batch starts, Lotto checks that PhotoKeyworder credits are at least the number of images to keep. Culling happens first. Only the kept images are sent to PhotoKeyworder. If PhotoKeyworder credit runs out mid-batch, already keyworded keeps stay on disk and the rest are not discarded.
+Before a batch starts, Genesis checks that PhotoKeyworder credits are at least the number of images to keep. Culling happens first. Only the kept images are sent to PhotoKeyworder. If PhotoKeyworder credit runs out mid-batch, already keyworded keeps stay on disk and the rest are not discarded.
 
 ## Develop
 
@@ -26,7 +26,7 @@ Jobs and the SQLite database live in `data/` (`data/lotto.db`), or in `LOTTO_DAT
 
 Image generation goes through `src/lib/providers`. OpenRouter is the only provider. Adding another one later means a new module in that folder, one entry in `catalog.ts`, and one more field in `src/lib/secret-fields.ts`. Prompts, aspect ratio, culling, and PhotoKeyworder stay as they are. Culling keeps using the OpenRouter key.
 
-The aspect ratio sent to the provider is the ratio the user chose, such as `3:2` or `32:9`. Lotto never sends `auto`. If the file comes back a different shape, it is center-cropped to the chosen ratio.
+The aspect ratio sent to OpenRouter is the nearest ratio that model accepts, never `auto`. If that is not the ratio the user chose, Genesis center-crops and resizes to the chosen ratio. The long side is chosen in the form, from 1200 to 1500 pixels, and is never a 2K request.
 
 Culling prefers `x-ai/grok-4-fast` with reasoning disabled, and falls back to `google/gemini-2.5-flash`. The preview is resized to a long edge of about 1024 pixels. Parsing and prompt planning use `google/gemini-2.5-flash`.
 

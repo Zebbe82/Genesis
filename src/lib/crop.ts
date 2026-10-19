@@ -1,12 +1,14 @@
 import sharp from "sharp";
-import { normalizeRatio, ratioValue } from "./ratios";
+import { clampLongSide, normalizeRatio, pixelSize, ratioValue } from "./ratios";
 
 export async function fitToRatio(
   input: Buffer,
   ratio: string,
+  longSide = 1200,
 ): Promise<{ jpeg: Buffer; cropped: boolean; width: number; height: number }> {
   const requested = normalizeRatio(ratio);
   const target = ratioValue(requested);
+  const size = pixelSize(requested, clampLongSide(longSide));
   const meta = await sharp(input, { failOn: "none" }).rotate().metadata();
   const width = meta.width ?? 0;
   const height = meta.height ?? 0;
@@ -16,46 +18,38 @@ export async function fitToRatio(
 
   const actual = width / height;
   const off = Math.max(actual, target) / Math.min(actual, target);
-  if (off < 1.015) {
-    const jpeg = await sharp(input, { failOn: "none" })
-      .rotate()
-      .jpeg({ quality: 92 })
-      .toBuffer();
-    const sized = await sharp(jpeg).metadata();
-    return {
-      jpeg,
-      cropped: false,
-      width: sized.width ?? width,
-      height: sized.height ?? height,
-    };
+  const base = sharp(input, { failOn: "none" }).rotate();
+  let cropped = false;
+
+  if (off >= 1.015) {
+    let cropWidth = width;
+    let cropHeight = height;
+    if (actual > target) {
+      cropWidth = Math.min(width, Math.round(height * target));
+    } else {
+      cropHeight = Math.min(height, Math.round(width / target));
+    }
+    if (cropWidth % 2) cropWidth -= 1;
+    if (cropHeight % 2) cropHeight -= 1;
+    cropWidth = Math.max(2, cropWidth);
+    cropHeight = Math.max(2, cropHeight);
+    const left = Math.max(0, Math.floor((width - cropWidth) / 2));
+    const top = Math.max(0, Math.floor((height - cropHeight) / 2));
+    const safeWidth = Math.min(cropWidth, width - left);
+    const safeHeight = Math.min(cropHeight, height - top);
+    base.extract({ left, top, width: safeWidth, height: safeHeight });
+    cropped = true;
   }
 
-  let cropWidth = width;
-  let cropHeight = height;
-  if (actual > target) {
-    cropWidth = Math.min(width, Math.round(height * target));
-  } else {
-    cropHeight = Math.min(height, Math.round(width / target));
-  }
-  if (cropWidth % 2) cropWidth -= 1;
-  if (cropHeight % 2) cropHeight -= 1;
-  cropWidth = Math.max(2, cropWidth);
-  cropHeight = Math.max(2, cropHeight);
-  const left = Math.max(0, Math.floor((width - cropWidth) / 2));
-  const top = Math.max(0, Math.floor((height - cropHeight) / 2));
-  const safeWidth = Math.min(cropWidth, width - left);
-  const safeHeight = Math.min(cropHeight, height - top);
-
-  const jpeg = await sharp(input, { failOn: "none" })
-    .rotate()
-    .extract({ left, top, width: safeWidth, height: safeHeight })
+  const jpeg = await base
+    .resize(size.width, size.height, { fit: "fill" })
     .jpeg({ quality: 92 })
     .toBuffer();
   const sized = await sharp(jpeg).metadata();
   return {
     jpeg,
-    cropped: true,
-    width: sized.width ?? safeWidth,
-    height: sized.height ?? safeHeight,
+    cropped,
+    width: sized.width ?? size.width,
+    height: sized.height ?? size.height,
   };
 }

@@ -6,6 +6,7 @@ import { buildPlan, localAxes, type Axes } from "@/lib/planner";
 import { generationBlocker, keywordBlocker } from "@/lib/preflight";
 import { providerForModel } from "@/lib/providers";
 import { redactSecrets } from "@/lib/redact";
+import { clampLongSide } from "@/lib/ratios";
 import { kickJob } from "@/lib/runner";
 import type { Brief } from "@/lib/types";
 
@@ -74,6 +75,7 @@ export async function POST(request: Request) {
     targetCount?: number;
     brief?: unknown;
     modelId?: string;
+    longSide?: number;
   } | null;
 
   const orderText = body?.orderText?.trim() ?? "";
@@ -119,6 +121,7 @@ export async function POST(request: Request) {
     safetyCap,
     simulation: false,
     plan,
+    longSide: clampLongSide(Number(body?.longSide)),
   });
   kickJob(id);
   return Response.json({ id }, { status: 201 });

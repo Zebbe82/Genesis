@@ -100,6 +100,7 @@ export function JobView({ id }: { id: string }) {
           {job.simulation ? <Badge variant="outline">Simulazione</Badge> : null}
           <span className="text-sm text-muted-foreground">{job.modelName}</span>
           <span className="font-mono text-xs text-muted-foreground">{job.modelId}</span>
+          <span className="text-sm text-muted-foreground">Lato lungo {job.longSide} px</span>
         </div>
         <h1 className="font-heading text-3xl tracking-tight sm:text-4xl">{job.brief.themeIt}</h1>
         <p className="text-sm leading-6 text-muted-foreground">{job.orderText}</p>
@@ -122,7 +123,7 @@ export function JobView({ id }: { id: string }) {
         ) : null}
         {job.status === "running" ? (
           <p className="text-sm text-muted-foreground">
-            Il lotto gira su questo computer. Tieni Lotto aperto.
+            Il lotto gira su questo computer. Tieni Genesis aperto.
           </p>
         ) : null}
         {job.error ? <p className="text-sm text-destructive">{job.error}</p> : null}

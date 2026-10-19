@@ -20,7 +20,7 @@ function headers(): HeadersInit {
     Authorization: `Bearer ${key}`,
     "Content-Type": "application/json",
     "HTTP-Referer": "http://127.0.0.1",
-    "X-Title": "Lotto",
+    "X-Title": "Genesis",
   };
 }
 
@@ -95,13 +95,14 @@ export async function generateImage(options: {
   quality?: string;
 }): Promise<Buffer> {
   const aspectRatio = explicitAspectRatio(options.aspectRatio);
+  const resolution = outputResolution(options.resolution);
   const body: Record<string, unknown> = {
     model: options.modelId,
     prompt: options.prompt,
     aspect_ratio: aspectRatio,
     n: 1,
   };
-  if (options.resolution) body.resolution = options.resolution;
+  if (resolution) body.resolution = resolution;
   if (options.quality && options.quality.toLowerCase() !== "auto") {
     body.quality = options.quality;
   }
@@ -133,6 +134,16 @@ export async function generateImage(options: {
     return Buffer.from(await downloaded.arrayBuffer());
   }
   throw new Error("OpenRouter non ha restituito un'immagine");
+}
+
+/** Refuses a 2K or 4K tier. The long side is applied later with sharp, capped at 1500. */
+export function outputResolution(value: string | undefined): string | undefined {
+  if (!value?.trim()) return undefined;
+  const tier = value.trim();
+  if (/^(2k|4k)$/i.test(tier)) {
+    throw new Error("Questo controllo non genera a 2K.");
+  }
+  return tier;
 }
 
 let cullModelCache: { id: string; at: number } | null = null;

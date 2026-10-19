@@ -91,13 +91,13 @@ function waitForServer(port, child) {
 function failureHtml(message) {
   const html = `<!doctype html>
 <html lang="it">
-<head><meta charset="utf-8" /><title>Lotto</title>
+<head><meta charset="utf-8" /><title>Genesis</title>
 <style>
   body { font-family: "Segoe UI", sans-serif; margin: 48px; color: #2b241c; background: #f6f1e8; }
   h1 { font-weight: 500; }
 </style></head>
 <body>
-  <h1>Lotto non è partito</h1>
+  <h1>Genesis non è partito</h1>
   <p>${message}</p>
 </body></html>`;
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
@@ -111,7 +111,7 @@ async function createWindow() {
     height: 800,
     minWidth: 390,
     minHeight: 640,
-    title: "Lotto",
+    title: "Genesis",
     autoHideMenuBar: true,
     webPreferences: {
       nodeIntegration: false,
@@ -131,7 +131,7 @@ async function createWindow() {
   serverProcess = startServer(port);
   if (!serverProcess) {
     void win.loadURL(
-      failureHtml("Manca il server locale dentro l'app. Ricostruisci Lotto su questo computer."),
+      failureHtml("Manca il server locale dentro l'app. Ricostruisci Genesis su questo computer."),
     );
     return;
   }
@@ -151,7 +151,7 @@ async function createWindow() {
     await waitForServer(port, serverProcess);
     void win.loadURL(`${origin}/`);
   } catch {
-    void win.loadURL(failureHtml("Il lavoro su questo computer non è partito. Riavvia Lotto."));
+    void win.loadURL(failureHtml("Il lavoro su questo computer non è partito. Riavvia Genesis."));
   }
 }
 

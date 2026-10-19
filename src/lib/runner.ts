@@ -14,7 +14,7 @@ import {
   saveImageKeywords,
   updateJob,
 } from "./db";
-import { getModel } from "./models";
+import { generationTier, getModel } from "./models";
 import { writeStockMetadata } from "./metadata";
 import { openRouterConfigured } from "./openrouter";
 import {
@@ -26,7 +26,7 @@ import {
 import { providerForModel } from "./providers";
 import { reviewImage } from "./qa";
 import { redactSecrets } from "./redact";
-import { explicitAspectRatio } from "./ratios";
+import { clampLongSide, explicitAspectRatio } from "./ratios";
 import type { JobRow } from "./db";
 
 const globalRun = globalThis as unknown as {
@@ -133,11 +133,15 @@ async function runJob(jobId: string): Promise<void> {
       const raw = await provider.generate({
         modelId: row.model_id,
         prompt: slot.prompt,
-        aspectRatio: explicitAspectRatio(slot.requestedRatio),
-        resolution: model?.resolution,
+        aspectRatio: explicitAspectRatio(slot.generateRatio),
+        resolution: generationTier(model),
         quality: model?.quality,
       });
-      const fitted = await fitToRatio(raw, slot.requestedRatio);
+      const fitted = await fitToRatio(
+        raw,
+        slot.requestedRatio,
+        clampLongSide(row.long_side),
+      );
       const relative = path.join("jobs", jobId, `${imageId}.jpg`);
       const absolute = absoluteImagePath(relative);
       fs.mkdirSync(path.dirname(absolute), { recursive: true });
