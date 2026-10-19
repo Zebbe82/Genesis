@@ -1,5 +1,5 @@
 import { getJobRow, setImageVerdict, toJobView, updateJob } from "@/lib/db";
-import { generationBlocker, keywordBlocker } from "@/lib/preflight";
+import { startBlocker } from "@/lib/preflight";
 import { kickJob } from "@/lib/runner";
 
 export const runtime = "nodejs";
@@ -33,7 +33,7 @@ export async function POST(
     row.attempt_count < row.safety_cap
   ) {
     const need = Math.max(1, row.target_count - row.kept_count);
-    const blocked = generationBlocker(row.model_id) ?? (await keywordBlocker(need));
+    const blocked = await startBlocker(row.model_id, need);
     if (blocked) {
       updateJob(id, { error: blocked });
     } else {

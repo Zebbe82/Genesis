@@ -45,6 +45,49 @@ export function photoKeyworderConfigured(): boolean {
   return photoKeyworderToken() != null;
 }
 
+/**
+ * Maps a PhotoKeyworder response that carried no image.
+ * 400/422 means the token was accepted and the body was incomplete, so no credit is spent.
+ * 401/403, or an invalid-key message, is a rejected token.
+ */
+export function photoKeyworderAuthFailure(status: number, detail: string): string | null {
+  const text = redactSecrets(detail).replace(/\s+/g, " ").trim().slice(0, 180);
+  if (status === 401 || status === 403 || /invalid api key/i.test(text)) {
+    return text
+      ? `PhotoKeyworder ha rifiutato il token: ${text}`
+      : "PhotoKeyworder ha rifiutato il token.";
+  }
+  if (status === 400 || status === 422 || (status >= 200 && status < 300)) return null;
+  return text
+    ? `PhotoKeyworder non ha accettato il token: ${text}`
+    : `PhotoKeyworder non ha accettato il token (${status}).`;
+}
+
+/** POST /v1/images/ with an empty form. No file, so this cannot keyword an image. */
+export async function photoKeyworderKeyRejection(): Promise<string | null> {
+  const token = photoKeyworderToken();
+  if (!token) return null;
+  try {
+    const response = await fetch(ENDPOINT, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body: new FormData(),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const raw = await response.text();
+    let detail = raw;
+    try {
+      const payload = JSON.parse(raw) as { error?: string };
+      if (typeof payload.error === "string") detail = payload.error;
+    } catch {
+      detail = raw;
+    }
+    return photoKeyworderAuthFailure(response.status, response.ok ? "" : detail);
+  } catch {
+    return "Non riesco a raggiungere PhotoKeyworder per controllare il token.";
+  }
+}
+
 async function uploadJpeg(jpeg: Buffer): Promise<Buffer> {
   const meta = await sharp(jpeg, { failOn: "none" }).metadata();
   const width = meta.width ?? 0;

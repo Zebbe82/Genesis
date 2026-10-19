@@ -146,7 +146,7 @@ export function createJob(input: {
         id, order_text, target_count, brief_json, model_id, auto_keyword, safety_cap,
         status, kept_count, attempt_count, keyword_status, simulation, plan_json,
         long_side, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, 'off', ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, 'off', ?, ?, ?, ?, ?)`,
     )
     .run(
       input.id,

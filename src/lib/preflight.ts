@@ -1,5 +1,9 @@
-import { openRouterConfigured } from "./openrouter";
-import { knownPhotoKeyworderCredits, photoKeyworderConfigured } from "./photokeyworder";
+import { openRouterConfigured, openRouterKeyRejection } from "./openrouter";
+import {
+  knownPhotoKeyworderCredits,
+  photoKeyworderConfigured,
+  photoKeyworderKeyRejection,
+} from "./photokeyworder";
 import { providerForModel } from "./providers";
 
 /** Generation uses the selected provider. Culling always uses the OpenRouter key. */
@@ -25,4 +29,14 @@ export async function keywordBlocker(needed: number): Promise<string | null> {
     return `PhotoKeyworder ha ${credits} crediti, dall'ultima immagine elaborata. Ne servono almeno ${needed}.`;
   }
   return null;
+}
+
+/** Presence first, then a live rejection check. Neither call generates an image. */
+export async function startBlocker(modelId: string, needed: number): Promise<string | null> {
+  return (
+    generationBlocker(modelId) ??
+    (await keywordBlocker(needed)) ??
+    (await openRouterKeyRejection()) ??
+    (await photoKeyworderKeyRejection())
+  );
 }

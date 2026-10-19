@@ -3,7 +3,7 @@ import { createJob, listJobSummaries } from "@/lib/db";
 import { MAX_TARGET, SAFETY_MULTIPLIER } from "@/lib/models";
 import { chatText, extractJson, openRouterConfigured } from "@/lib/openrouter";
 import { buildPlan, localAxes, type Axes } from "@/lib/planner";
-import { generationBlocker, keywordBlocker } from "@/lib/preflight";
+import { startBlocker } from "@/lib/preflight";
 import { providerForModel } from "@/lib/providers";
 import { redactSecrets } from "@/lib/redact";
 import { clampLongSide } from "@/lib/ratios";
@@ -70,6 +70,15 @@ Stay on the theme. Do not ask for text in the image. Avoid hand close-ups. When 
 }
 
 export async function POST(request: Request) {
+  try {
+    return await createBatch(request);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Avvio non riuscito.";
+    return Response.json({ error: redactSecrets(message).slice(0, 400) }, { status: 500 });
+  }
+}
+
+async function createBatch(request: Request) {
   const body = (await request.json().catch(() => null)) as {
     orderText?: string;
     targetCount?: number;
@@ -102,7 +111,7 @@ export async function POST(request: Request) {
       { status: 400 },
     );
   }
-  const blocked = generationBlocker(model.id) ?? (await keywordBlocker(targetCount));
+  const blocked = await startBlocker(model.id, targetCount);
   if (blocked) {
     return Response.json({ error: blocked }, { status: 400 });
   }

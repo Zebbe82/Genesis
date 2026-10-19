@@ -13,6 +13,33 @@ export function openRouterConfigured(): boolean {
   return openRouterKey() != null;
 }
 
+/** Maps a GET /key result. 401/403 is a rejected key. This call does not generate an image. */
+export function openRouterAuthFailure(status: number, detail: string): string | null {
+  if (status >= 200 && status < 300) return null;
+  const text = redactSecrets(detail).replace(/\s+/g, " ").trim().slice(0, 180);
+  if (status === 401 || status === 403) {
+    return text ? `OpenRouter ha rifiutato la chiave: ${text}` : "OpenRouter ha rifiutato la chiave.";
+  }
+  return text
+    ? `OpenRouter non ha accettato la chiave (${status}): ${text}`
+    : `OpenRouter non ha accettato la chiave (${status}).`;
+}
+
+/** Asks OpenRouter who the key is. No chat and no image. */
+export async function openRouterKeyRejection(): Promise<string | null> {
+  if (!openRouterConfigured()) return null;
+  try {
+    const response = await fetch(`${API}/key`, {
+      headers: headers(),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const detail = response.ok ? "" : await response.text();
+    return openRouterAuthFailure(response.status, detail);
+  } catch {
+    return "Non riesco a raggiungere OpenRouter per controllare la chiave.";
+  }
+}
+
 function headers(): HeadersInit {
   const key = openRouterKey();
   if (!key) throw new Error("Manca la chiave OpenRouter.");

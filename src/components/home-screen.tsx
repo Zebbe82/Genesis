@@ -137,14 +137,22 @@ export function HomeScreen() {
           longSide: clampLongSide(longSide),
         }),
       });
-      const payload = (await response.json()) as { id?: string; error?: string };
+      const raw = await response.text();
+      let payload: { id?: string; error?: string } = {};
+      try {
+        payload = raw ? (JSON.parse(raw) as { id?: string; error?: string }) : {};
+      } catch {
+        setError(raw.trim().slice(0, 400) || "Non sono riuscito ad avviare il lotto.");
+        return;
+      }
       if (!response.ok || !payload.id) {
-        setError(payload.error ?? "Non sono riuscito ad avviare il lotto.");
+        setError(payload.error || raw.trim().slice(0, 400) || "Non sono riuscito ad avviare il lotto.");
         return;
       }
       router.push(`/jobs/${payload.id}`);
-    } catch {
-      setError("Non sono riuscito ad avviare il lotto. Riprova.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      setError(message || "Non sono riuscito ad avviare il lotto.");
     } finally {
       setStarting(false);
     }

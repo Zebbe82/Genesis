@@ -6,9 +6,12 @@ import { exiftool } from "exiftool-vendored";
 import { parseOrderLocally, constraintSentences } from "../src/lib/brief";
 import { buildPlan } from "../src/lib/planner";
 import { fitToRatio } from "../src/lib/crop";
+import { createJob, getJobRow } from "../src/lib/db";
 import { imageProvider, imageProviders } from "../src/lib/providers";
 import { generationTier, getModel, previewRatio } from "../src/lib/models";
-import { outputResolution } from "../src/lib/openrouter";
+import { openRouterAuthFailure, outputResolution } from "../src/lib/openrouter";
+import { photoKeyworderAuthFailure } from "../src/lib/photokeyworder";
+import { generationBlocker, keywordBlocker } from "../src/lib/preflight";
 import { redactSecrets } from "../src/lib/redact";
 import { saveSecrets, secretStatus } from "../src/lib/secrets";
 import { clampLongSide, explicitAspectRatio } from "../src/lib/ratios";
@@ -90,6 +93,10 @@ assert.notEqual(generationTier(getModel("black-forest-labs/flux-3-image")), "2K"
 assert.equal(outputResolution("1.5K"), "1.5K");
 assert.throws(() => outputResolution("2K"));
 assert.throws(() => outputResolution("4K"));
+assert.match(openRouterAuthFailure(401, "User not found.") ?? "", /rifiutato la chiave/);
+assert.equal(openRouterAuthFailure(200, ""), null);
+assert.match(photoKeyworderAuthFailure(401, "Invalid API key.") ?? "", /rifiutato il token/);
+assert.equal(photoKeyworderAuthFailure(400, "Either url or data is required."), null);
 assert.throws(() => explicitAspectRatio("Auto"));
 assert.throws(() => explicitAspectRatio(""));
 const framed = constraintSentences(
@@ -135,6 +142,29 @@ async function main() {
   assert.match(storedSecrets, /sk-or-test-secret/);
   delete process.env.OPENROUTER_API_KEY;
   delete process.env.PHOTOKEYWORDER_API_TOKEN;
+  assert.equal(
+    generationBlocker("black-forest-labs/flux-3-image"),
+    "Manca la chiave OpenRouter. Serve per generare le immagini.",
+  );
+  assert.equal(
+    await keywordBlocker(1),
+    "Manca il token PhotoKeyworder. Senza keywording il lotto non parte.",
+  );
+
+  const jobId = "job-long-side";
+  createJob({
+    id: jobId,
+    orderText: "100 immagini di Natale",
+    targetCount: 100,
+    brief: christmas,
+    modelId: "black-forest-labs/flux-3-image",
+    autoKeyword: true,
+    safetyCap: 3,
+    simulation: false,
+    plan: plan.slice(0, 1),
+    longSide: 1400,
+  });
+  assert.equal(getJobRow(jobId)?.long_side, 1400);
 
   const slot = plan.find((item) => item.requestedRatio === "32:9");
   assert.ok(slot);
