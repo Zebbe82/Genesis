@@ -52,6 +52,7 @@ type ImageRow = {
   title: string | null;
   description: string | null;
   keywords_json: string | null;
+  agency_rel: string | null;
   created_at: string;
 };
 
@@ -114,6 +115,10 @@ function openDatabase(): DatabaseSync {
   const columns = db.prepare("PRAGMA table_info(jobs)").all() as { name: string }[];
   if (!columns.some((column) => column.name === "long_side")) {
     db.exec("ALTER TABLE jobs ADD COLUMN long_side INTEGER NOT NULL DEFAULT 1200");
+  }
+  const imageColumns = db.prepare("PRAGMA table_info(images)").all() as { name: string }[];
+  if (!imageColumns.some((column) => column.name === "agency_rel")) {
+    db.exec("ALTER TABLE images ADD COLUMN agency_rel TEXT");
   }
   return db;
 }
@@ -288,7 +293,17 @@ function imageFromRow(row: ImageRow): JobImage {
     keywords: row.keywords_json
       ? (JSON.parse(row.keywords_json) as string[])
       : null,
+    agencyReady: agencyFileReady(row.agency_rel),
   };
+}
+
+function agencyFileReady(agencyRel: string | null | undefined): boolean {
+  if (!agencyRel) return false;
+  try {
+    return fs.existsSync(absoluteImagePath(agencyRel));
+  } catch {
+    return false;
+  }
 }
 
 export function listImages(jobId: string): JobImage[] {
@@ -403,4 +418,8 @@ export function saveImageKeywords(
       `UPDATE images SET title = ?, description = ?, keywords_json = ? WHERE id = ?`,
     )
     .run(meta.title, meta.description, JSON.stringify(meta.keywords), imageId);
+}
+
+export function saveImageAgency(imageId: string, agencyRel: string): void {
+  getDb().prepare("UPDATE images SET agency_rel = ? WHERE id = ?").run(agencyRel, imageId);
 }

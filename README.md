@@ -55,4 +55,4 @@ npm run dist:win
 npm run dist:mac
 ```
 
-Run those from `desktop/` after `npm install`. The build bundles the local server. It does not embed keys. On Linux, the NSIS installer needs Wine; the portable exe builds without it. macOS packages are built on a Mac.
+Run those from `desktop/` after `npm install`. The build bundles the local server and, for the Windows portable, the local upscaler (`upscayl-bin.exe`, `vcomp140.dll`, and the 4xNomos8kSC model). Those binaries are staged at build time and are not committed. It does not embed keys. On Linux, the NSIS installer needs Wine; the portable exe builds without it. macOS packages are built on a Mac.

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
-import { keptAreKeyworded } from "@/lib/delivery";
+import { keptAreKeyworded, keptAreUpscaled } from "@/lib/delivery";
 import { cn } from "cn";
 import type { JobView } from "@/lib/types";
 
@@ -98,7 +98,9 @@ export function JobView({ id }: { id: string }) {
 
   const percent = Math.min(100, Math.round((job.keptCount / Math.max(1, job.targetCount)) * 100));
   const kept = job.images.filter((image) => image.verdict === "keep");
-  const readyToDownload = keptAreKeyworded(job.images);
+  const keywordsReady = keptAreKeyworded(job.images);
+  const agencyReady = keptAreUpscaled(job.images);
+  const readyToDownload = keywordsReady && agencyReady;
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-8 sm:px-6">
@@ -140,24 +142,29 @@ export function JobView({ id }: { id: string }) {
       <section className="flex flex-col gap-3 rounded-xl bg-secondary/60 p-4">
         <h2 className="font-heading text-xl">PhotoKeyworder</h2>
         <p className="text-sm leading-6 text-muted-foreground">
-          Il keywording è obbligatorio. ZIP e CSV si aprono solo quando ogni tenuta ha titolo e parole chiave.
+          Il keywording è obbligatorio. Il CSV si apre quando ogni tenuta ha titolo e parole chiave. Lo ZIP si apre dopo l&apos;ingrandimento locale.
         </p>
         {job.keywordStatus === "missing_token" ? (
           <p className="text-sm leading-6">Manca il token PhotoKeyworder su questo computer.</p>
         ) : null}
         {job.keywordStatus === "running" || keywording ? (
-          <p className="text-sm">Sto scrivendo titoli, descrizioni e parole chiave…</p>
+          <p className="text-sm">Sto scrivendo titoli, descrizioni e parole chiave, poi ingrandisco in locale…</p>
         ) : null}
         {job.keywordStatus === "done" ? (
           <p className="text-sm">
             Keywording completo
             {job.keywordCredits != null ? ` · crediti PhotoKeyworder rimasti circa ${job.keywordCredits}` : ""}.
-            Titoli e parole chiave sono in inglese, in ordine di importanza, e scritti nel JPEG.
+            Titoli e parole chiave sono in inglese, in ordine di importanza, e scritti nel JPEG ingrandito.
           </p>
         ) : null}
         {job.keywordStatus === "partial" || job.keywordStatus === "failed" ? (
           <p className="text-sm text-destructive">
             {job.keywordError ?? "Keywording incompleto."}
+          </p>
+        ) : null}
+        {job.keywordStatus === "done" && !agencyReady ? (
+          <p className="text-sm text-destructive">
+            Manca il JPEG ingrandito. Il JPEG piccolo non è il file per l&apos;agenzia.
           </p>
         ) : null}
         <div className="flex flex-col gap-2 sm:flex-row">
@@ -190,12 +197,12 @@ export function JobView({ id }: { id: string }) {
             Scarica ZIP delle tenute
           </a>
           <a
-            href={readyToDownload ? `/api/jobs/${id}/csv` : undefined}
-            aria-disabled={!readyToDownload}
+            href={keywordsReady ? `/api/jobs/${id}/csv` : undefined}
+            aria-disabled={!keywordsReady}
             className={cn(
               buttonVariants({ variant: "outline", size: "lg" }),
               "h-10",
-              !readyToDownload && "pointer-events-none opacity-50",
+              !keywordsReady && "pointer-events-none opacity-50",
             )}
           >
             Scarica CSV

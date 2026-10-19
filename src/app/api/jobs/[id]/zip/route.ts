@@ -1,7 +1,13 @@
 import { Readable } from "node:stream";
 import { ZipArchive } from "archiver";
 import { absoluteImagePath, getImageRow, getJobRow, listImages } from "@/lib/db";
-import { DOWNLOAD_NEEDS_KEYWORDS, keptAreKeyworded } from "@/lib/delivery";
+import {
+  DOWNLOAD_NEEDS_KEYWORDS,
+  DOWNLOAD_NEEDS_UPSCALE,
+  agencyZipPath,
+  keptAreKeyworded,
+  keptAreUpscaled,
+} from "@/lib/delivery";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,14 +24,22 @@ export async function GET(
   if (!keptAreKeyworded(images)) {
     return Response.json({ error: DOWNLOAD_NEEDS_KEYWORDS }, { status: 409 });
   }
+  if (!keptAreUpscaled(images)) {
+    return Response.json({ error: DOWNLOAD_NEEDS_UPSCALE }, { status: 409 });
+  }
   const kept = images.filter((image) => image.verdict === "keep");
   const archive = new ZipArchive({ zlib: { level: 6 } });
-  kept.forEach((image, index) => {
+  for (const [index, image] of kept.entries()) {
     const stored = getImageRow(image.id);
-    if (!stored?.file_rel) return;
+    let rel: string;
+    try {
+      rel = agencyZipPath(stored?.agency_rel);
+    } catch {
+      return Response.json({ error: DOWNLOAD_NEEDS_UPSCALE }, { status: 409 });
+    }
     const filename = `${String(index + 1).padStart(3, "0")}-${image.style}-${image.requestedRatio.replace(":", "x")}.jpg`;
-    archive.file(absoluteImagePath(stored.file_rel), { name: filename });
-  });
+    archive.file(absoluteImagePath(rel), { name: filename });
+  }
   void archive.finalize();
 
   const web = Readable.toWeb(archive) as ReadableStream;

@@ -36,6 +36,12 @@ function localEnv(port) {
   env.LOTTO_DATA_DIR = dataDir;
   env.HOSTNAME = "127.0.0.1";
   env.PORT = String(port);
+  if (app.isPackaged) {
+    env.LOTTO_UPSCALER_DIR = path.join(process.resourcesPath, "upscaler");
+  } else {
+    const devUpscaler = path.join(__dirname, "upscaler");
+    if (fs.existsSync(devUpscaler)) env.LOTTO_UPSCALER_DIR = devUpscaler;
+  }
   return env;
 }
 

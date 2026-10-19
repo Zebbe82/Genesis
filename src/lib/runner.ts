@@ -11,6 +11,7 @@ import {
   listRunningJobIds,
   readBrief,
   readPlan,
+  saveImageAgency,
   saveImageKeywords,
   updateJob,
 } from "./db";
@@ -27,7 +28,9 @@ import { providerForModel } from "./providers";
 import { reviewImage } from "./qa";
 import { redactSecrets } from "./redact";
 import { clampLongSide, explicitAspectRatio } from "./ratios";
+import { NOT_THE_AGENCY_FILE, UpscaleError, VULKAN_MISSING, upscaleToAgency } from "./upscale";
 import type { JobRow } from "./db";
+import type { PhotoKeyworderMetadata } from "./photokeyworder";
 
 const globalRun = globalThis as unknown as {
   __lottoRunning?: Set<string>;
@@ -209,35 +212,15 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
 
     const brief = readBrief(row);
     const images = listImages(jobId).filter((image) => image.verdict === "keep");
-    const pending = images.filter(
-      (image) => !(image.title && image.keywords && image.keywords.length > 0),
-    );
     let credits: number | null = row.keyword_credits ?? knownPhotoKeyworderCredits();
-    if (pending.length > 0 && credits != null && credits < 1) {
-      updateJob(jobId, {
-        keywordStatus: images.some((image) => image.keywords && image.keywords.length > 0)
-          ? "partial"
-          : "failed",
-        keywordError: PK_EMPTY,
-        keywordCredits: credits,
-      });
-      return;
-    }
 
     updateJob(jobId, { keywordStatus: "running", keywordError: null });
     let ok = 0;
     let failed = 0;
     let lastError = "";
+    let creditBlocked = false;
 
     for (const image of images) {
-      if (image.title && image.keywords && image.keywords.length > 0) {
-        ok += 1;
-        continue;
-      }
-      if (credits != null && credits < 1) {
-        lastError = PK_EMPTY;
-        break;
-      }
       const stored = getImageRow(image.id);
       if (!stored?.file_rel) {
         failed += 1;
@@ -245,30 +228,74 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
         continue;
       }
       const absolute = absoluteImagePath(stored.file_rel);
-      try {
-        const jpeg = fs.readFileSync(absolute);
-        const meta = await keywordImage({
-          jpeg,
-          filename: path.basename(absolute),
-          suggestion: brief.themeEn,
-        });
-        await writeStockMetadata(absolute, meta);
-        saveImageKeywords(image.id, meta);
-        if (meta.creditsLeft != null) {
-          credits = meta.creditsLeft;
-          rememberPhotoKeyworderCredits(meta.creditsLeft);
-        } else if (credits != null) {
-          credits -= 1;
+      const alreadyKeyworded = Boolean(
+        image.title && image.keywords && image.keywords.length > 0,
+      );
+      let meta: PhotoKeyworderMetadata | null = alreadyKeyworded
+        ? {
+            title: image.title ?? "",
+            description: image.description ?? image.title ?? "",
+            keywords: image.keywords ?? [],
+            creditsLeft: credits,
+            generationId: null,
+          }
+        : null;
+
+      if (!meta) {
+        if (credits != null && credits < 1) {
+          creditBlocked = true;
+          failed += 1;
+          continue;
         }
+        try {
+          const jpeg = fs.readFileSync(absolute);
+          meta = await keywordImage({
+            jpeg,
+            filename: path.basename(absolute),
+            suggestion: brief.themeEn,
+          });
+          await writeStockMetadata(absolute, meta);
+          saveImageKeywords(image.id, meta);
+          if (meta.creditsLeft != null) {
+            credits = meta.creditsLeft;
+            rememberPhotoKeyworderCredits(meta.creditsLeft);
+          } else if (credits != null) {
+            credits -= 1;
+          }
+        } catch (error) {
+          failed += 1;
+          if (creditExhausted(error)) {
+            lastError = PK_EMPTY;
+            creditBlocked = true;
+            credits = 0;
+            rememberPhotoKeyworderCredits(0);
+            continue;
+          }
+          lastError = clientError(error, "Keywording fallito");
+          continue;
+        }
+      }
+
+      const agencyRel = path.join("jobs", jobId, `${image.id}-agency.jpg`);
+      const agencyReady =
+        stored.agency_rel === agencyRel &&
+        fs.existsSync(absoluteImagePath(agencyRel));
+      if (agencyReady) {
+        ok += 1;
+        continue;
+      }
+
+      try {
+        await upscaleToAgency(absolute, absoluteImagePath(agencyRel), meta);
+        saveImageAgency(image.id, agencyRel);
         ok += 1;
       } catch (error) {
         failed += 1;
-        if (creditExhausted(error)) {
-          lastError = PK_EMPTY;
-          if (credits != null) rememberPhotoKeyworderCredits(0);
-          break;
-        }
-        lastError = clientError(error, "Keywording fallito");
+        lastError =
+          error instanceof UpscaleError
+            ? error.message
+            : clientError(error, `Ingrandimento locale non riuscito. ${NOT_THE_AGENCY_FILE}`);
+        if (lastError === VULKAN_MISSING) break;
       }
     }
 
@@ -277,15 +304,6 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
         keywordStatus: "failed",
         keywordError: "Nessuna immagine tenuta da mandare a PhotoKeyworder.",
         keywordCredits: credits,
-      });
-      return;
-    }
-
-    if (lastError === PK_EMPTY || (credits != null && credits < 1 && ok < images.length)) {
-      updateJob(jobId, {
-        keywordStatus: ok > 0 ? "partial" : "failed",
-        keywordError: PK_EMPTY,
-        keywordCredits: credits ?? 0,
       });
       return;
     }
@@ -299,10 +317,19 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
       return;
     }
 
+    if (lastError && lastError !== PK_EMPTY) {
+      updateJob(jobId, {
+        keywordStatus: ok > 0 ? "partial" : "failed",
+        keywordError: redactSecrets(lastError).slice(0, 400),
+        keywordCredits: credits,
+      });
+      return;
+    }
+
     updateJob(jobId, {
       keywordStatus: ok > 0 ? "partial" : "failed",
-      keywordError: redactSecrets(lastError).slice(0, 400),
-      keywordCredits: credits,
+      keywordError: creditBlocked ? PK_EMPTY : redactSecrets(lastError).slice(0, 400) || "Keywording incompleto.",
+      keywordCredits: creditBlocked ? (credits ?? 0) : credits,
     });
   } finally {
     locks.delete(jobId);

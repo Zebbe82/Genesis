@@ -53,6 +53,7 @@ export type JobImage = {
   title: string | null;
   description: string | null;
   keywords: string[] | null;
+  agencyReady: boolean;
 };
 
 export type JobView = {

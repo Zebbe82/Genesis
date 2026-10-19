@@ -6,7 +6,7 @@ import { exiftool } from "exiftool-vendored";
 import { parseOrderLocally, constraintSentences } from "../src/lib/brief";
 import { buildPlan } from "../src/lib/planner";
 import { fitToRatio } from "../src/lib/crop";
-import { createJob, getJobRow } from "../src/lib/db";
+import { createJob, getImageRow, getJobRow, insertImage, saveImageAgency } from "../src/lib/db";
 import { imageProvider, imageProviders } from "../src/lib/providers";
 import { generationTier, getModel, previewRatio } from "../src/lib/models";
 import { openRouterAuthFailure, outputResolution } from "../src/lib/openrouter";
@@ -17,6 +17,19 @@ import { saveSecrets, secretStatus } from "../src/lib/secrets";
 import { clampLongSide, explicitAspectRatio } from "../src/lib/ratios";
 import { simulateImage } from "../src/lib/simulate";
 import { writeStockMetadata } from "../src/lib/metadata";
+import {
+  DOWNLOAD_NEEDS_UPSCALE,
+  agencyZipPath,
+  keptAreUpscaled,
+} from "../src/lib/delivery";
+import {
+  VULKAN_MISSING,
+  describeUpscaleExit,
+  findVulkanDll,
+  modelFolderName,
+  upscaleArgs,
+  windowsVulkanDirs,
+} from "../src/lib/upscale";
 
 function sum(values: number[]): number {
   return values.reduce((left, right) => left + right, 0);
@@ -108,6 +121,58 @@ assert.match(framed, /border on all four sides/);
 assert.match(framed, /central third empty/);
 assert.match(framed, /center-cropped to 32:9/);
 
+const upscaleCommand = upscaleArgs(
+  "/tmp/input.png",
+  "/tmp/output.png",
+  "/opt/Genesis/models",
+);
+assert.deepEqual(upscaleCommand, [
+  "-i",
+  "/tmp/input.png",
+  "-o",
+  "/tmp/output.png",
+  "-z",
+  "4",
+  "-m",
+  "/opt/Genesis/models",
+  "-n",
+  "4xNomos8kSC",
+]);
+assert.equal(upscaleCommand.includes("-s"), false);
+assert.equal(modelFolderName("C:\\Genesis\\resources\\upscaler\\models"), "models");
+assert.throws(() => upscaleArgs("/tmp/input.png", "/tmp/output.png", "C:\\Genesis\\weights"));
+assert.equal(describeUpscaleExit(0, ""), null);
+assert.equal(describeUpscaleExit(-1073741515, ""), VULKAN_MISSING);
+assert.equal(describeUpscaleExit(3221225781, "module"), VULKAN_MISSING);
+assert.equal(
+  describeUpscaleExit(1, "The code execution cannot proceed because vulkan-1.dll was not found."),
+  VULKAN_MISSING,
+);
+assert.match(VULKAN_MISSING, /non è il file per l'agenzia/);
+const otherFailure = describeUpscaleExit(2, "vkAllocateMemory failed");
+assert.match(otherFailure ?? "", /non è il file per l'agenzia/);
+assert.equal((otherFailure ?? "").includes("vulkan-1.dll"), false);
+assert.equal(
+  findVulkanDll(["C:/Windows/System32"], (file) => file.replace(/\\/g, "/").endsWith("System32/vulkan-1.dll")),
+  true,
+);
+assert.equal(findVulkanDll(["C:/Windows/System32"], () => false), false);
+const vulkanDirs = windowsVulkanDirs({
+  SystemRoot: "C:\\Windows",
+  PATH: "C:\\Vulkan\\Bin;C:\\Other",
+} as unknown as NodeJS.ProcessEnv);
+assert.equal(vulkanDirs.some((dir) => dir.includes("System32")), true);
+assert.equal(keptAreUpscaled([{ verdict: "keep", agencyReady: false }]), false);
+assert.equal(
+  keptAreUpscaled([
+    { verdict: "keep", agencyReady: true },
+    { verdict: "reject", agencyReady: false },
+  ]),
+  true,
+);
+assert.equal(agencyZipPath("jobs/a/img-agency.jpg"), "jobs/a/img-agency.jpg");
+assert.throws(() => agencyZipPath(null), new RegExp(DOWNLOAD_NEEDS_UPSCALE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+
 async function main() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lotto-secrets-"));
   process.env.LOTTO_DATA_DIR = dir;
@@ -165,6 +230,24 @@ async function main() {
     longSide: 1400,
   });
   assert.equal(getJobRow(jobId)?.long_side, 1400);
+  const imageId = "img-agency";
+  insertImage({
+    id: imageId,
+    jobId,
+    slotIndex: 0,
+    prompt: "a quiet market stall",
+    style: "photo",
+    requestedRatio: "3:2",
+    generateRatio: "3:2",
+    cropped: false,
+    fileRel: "jobs/job-long-side/img-agency.jpg",
+    verdict: "keep",
+    verdictSource: "qa",
+    reason: "ok",
+  });
+  assert.equal(getImageRow(imageId)?.agency_rel ?? null, null);
+  saveImageAgency(imageId, "jobs/job-long-side/img-agency-agency.jpg");
+  assert.equal(getImageRow(imageId)?.agency_rel, "jobs/job-long-side/img-agency-agency.jpg");
 
   const slot = plan.find((item) => item.requestedRatio === "32:9");
   assert.ok(slot);

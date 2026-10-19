@@ -153,5 +153,59 @@ addWindowsNatives();
 downloadWindowsNode();
 pruneBundle();
 assertNoSecrets();
+stageUpscaler();
 console.log("Local server bundled in desktop/server-bundle");
 console.log("Windows node.exe in desktop/node-runtime/node.exe");
+
+function stageUpscaler() {
+  const dest = path.join(desktop, "upscaler");
+  const models = path.join(dest, "models");
+  const binDir = process.env.LOTTO_UPSCALER_SRC || "/cursor/stores/self/media/upscaler-bin";
+  const zip = process.env.LOTTO_UPSCALER_ZIP || "/cursor/stores/self/media/upscaler.zip";
+  fs.rmSync(dest, { recursive: true, force: true });
+  fs.mkdirSync(models, { recursive: true });
+  for (const name of ["upscayl-bin.exe", "vcomp140.dll"]) {
+    const from = path.join(binDir, name);
+    if (!fs.existsSync(from)) {
+      console.error("Missing upscaler file", from);
+      process.exit(1);
+    }
+    fs.copyFileSync(from, path.join(dest, name));
+  }
+  execFileSync("python3", [
+    "-c",
+    "import sys, zipfile\n" +
+      "z=zipfile.ZipFile(sys.argv[1])\n" +
+      "wanted={'4xNomos8kSC.bin','4xNomos8kSC.param'}\n" +
+      "found=set()\n" +
+      "for info in z.infolist():\n" +
+      "    name=info.filename.replace('\\\\','/').split('/')[-1]\n" +
+      "    if name in wanted:\n" +
+      "        data=z.read(info)\n" +
+      "        open(sys.argv[2]+'/'+name,'wb').write(data)\n" +
+      "        found.add(name)\n" +
+      "missing=wanted-found\n" +
+      "assert not missing, missing\n",
+    zip,
+    models,
+  ]);
+  const minimums = {
+    "upscayl-bin.exe": 1_000_000,
+    "vcomp140.dll": 100_000,
+    [path.join("models", "4xNomos8kSC.bin")]: 30_000_000,
+    [path.join("models", "4xNomos8kSC.param")]: 50_000,
+  };
+  for (const [name, minimum] of Object.entries(minimums)) {
+    const file = path.join(dest, name);
+    const size = fs.existsSync(file) ? fs.statSync(file).size : 0;
+    if (size < minimum) {
+      console.error("Upscaler payload looks truncated", file, size);
+      process.exit(1);
+    }
+  }
+  if (fs.existsSync(path.join(dest, "vulkan-1.dll"))) {
+    console.error("Refusing to bundle vulkan-1.dll. It comes from the GPU driver.");
+    process.exit(1);
+  }
+  console.log("Upscaler staged in desktop/upscaler");
+}
