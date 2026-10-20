@@ -39,6 +39,13 @@ export type KeywordStatus =
 
 export type Verdict = "keep" | "reject" | "error";
 
+/** One visible defect from the checklist. Absent when the image is kept. */
+export type CullDefect = {
+  id: string;
+  title: string;
+  reason: string;
+};
+
 export type JobImage = {
   id: string;
   slotIndex: number;
@@ -50,6 +57,7 @@ export type JobImage = {
   verdict: Verdict;
   verdictSource: "qa" | "override" | "generation";
   reason: string;
+  cullDefects: CullDefect[];
   title: string | null;
   description: string | null;
   keywords: string[] | null;

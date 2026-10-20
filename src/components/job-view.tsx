@@ -292,6 +292,11 @@ export function JobView({ id }: { id: string }) {
                     {image.verdictSource === "override" ? " · a mano" : ""}
                   </span>
                 </div>
+                {image.cullDefects.length > 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    {image.cullDefects.map((defect) => defect.title).join(" · ")}
+                  </p>
+                ) : null}
                 <p className="text-sm leading-6">{visibleReason(image.reason)}</p>
                 {image.title ? (
                   <div className="text-sm leading-6">

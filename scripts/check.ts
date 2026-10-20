@@ -6,6 +6,7 @@ import { exiftool } from "exiftool-vendored";
 import { parseOrderLocally, constraintSentences } from "../src/lib/brief";
 import { buildPlan, localAxes } from "../src/lib/planner";
 import { engineFileRel, fitToRatio } from "../src/lib/crop";
+import { CULL_MODULES, cullChecklistPrompt } from "../src/lib/cull-checklist";
 import { CLEAR_KEEP_REASON, shownCullReason } from "../src/lib/cull-reason";
 import { createJob, getImageRow, getJobRow, healParserMisses, insertImage, saveImageAgency, toJobView } from "../src/lib/db";
 import { imageProvider, imageProviders } from "../src/lib/providers";
@@ -20,7 +21,7 @@ import {
 } from "../src/lib/models";
 import { openRouterAuthFailure, outputResolution } from "../src/lib/openrouter";
 import { compoundKeywordsValue, photoKeyworderAuthFailure } from "../src/lib/photokeyworder";
-import { interpretReview } from "../src/lib/qa";
+import { interpretReview, settleReview } from "../src/lib/qa";
 import { beginUpscale, currentUpscale, endUpscale } from "../src/lib/upscale-progress";
 import { generationBlocker, keywordBlocker } from "../src/lib/preflight";
 import { redactSecrets } from "../src/lib/redact";
@@ -158,7 +159,27 @@ const baton = "La bacchetta è sospesa, non appoggia sul leggio.";
 const batonReview = interpretReview(`{"verdict":"reject","reason":"${baton}"}`);
 assert.equal(batonReview?.verdict, "reject");
 assert.equal(batonReview?.reason, baton);
+assert.equal(batonReview?.defects[0]?.id, "sospesi");
+assert.equal(batonReview?.defects[0]?.reason, baton);
 assert.equal(/verdetto incompleto|cernita non riuscita/i.test(batonReview?.reason ?? ""), false);
+const unsureBaton = interpretReview(
+  '{"verdict":"reject","reason":"forse la bacchetta è sospesa, non appoggia sul leggio."}',
+);
+assert.equal(unsureBaton?.verdict, "keep");
+assert.equal(unsureBaton?.reason, CLEAR_KEEP_REASON);
+assert.equal(unsureBaton?.defects.length, 0);
+const missed = settleReview("non capisco questa risposta");
+assert.equal(missed.verdict, "keep");
+assert.equal(missed.reason, CLEAR_KEEP_REASON);
+assert.equal(missed.defects.length, 0);
+assert.equal(/verdetto incompleto|cernita non riuscita/i.test(missed.reason), false);
+const checklistPrompt = cullChecklistPrompt();
+assert.equal(CULL_MODULES.length, 15);
+for (const module of CULL_MODULES) {
+  assert.equal(checklistPrompt.includes(module.title), true);
+  assert.equal(checklistPrompt.includes(module.body), true);
+}
+assert.equal(/\bverifica\b/i.test(checklistPrompt), false);
 const batonEnglish = interpretReview(
   '{"verdict":"reject","reason":"the conductor baton is floating in front of the music stand"}',
 );
@@ -454,6 +475,7 @@ async function main() {
     verdict: "reject",
     verdictSource: "qa",
     reason: "Cernita non riuscita: Verdetto incompleto",
+    cullDefects: [{ id: "anatomia", title: "Anatomia umana", reason: "Cernita non riuscita: Verdetto incompleto" }],
   });
   insertImage({
     id: "img-real-reject",
@@ -468,12 +490,20 @@ async function main() {
     verdict: "reject",
     verdictSource: "qa",
     reason: "La mano ha sei dita.",
+    cullDefects: [{ id: "anatomia", title: "Anatomia umana", reason: "La mano ha sei dita." }],
   });
   assert.equal(healParserMisses(jobId), 1);
   assert.equal(getImageRow("img-parser-miss")?.verdict, "keep");
   assert.equal(getImageRow("img-parser-miss")?.reason, CLEAR_KEEP_REASON);
+  assert.equal(getImageRow("img-parser-miss")?.cull_json ?? null, null);
   assert.equal(getImageRow("img-real-reject")?.verdict, "reject");
   assert.equal(getImageRow("img-real-reject")?.reason, "La mano ha sei dita.");
+  const storedDefects = JSON.parse(getImageRow("img-real-reject")?.cull_json ?? "[]") as { id: string }[];
+  assert.equal(storedDefects[0]?.id, "anatomia");
+  assert.equal(
+    toJobView(getJobRow(jobId)!).images.find((image) => image.id === "img-real-reject")?.cullDefects[0]?.title,
+    "Anatomia umana",
+  );
   assert.equal(getJobRow(jobId)?.kept_count, beforeKept + 1);
   assert.equal(healParserMisses(jobId), 0);
   beginUpscale(jobId, 2, 5);

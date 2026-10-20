@@ -6,6 +6,7 @@ import { getModel } from "./models";
 import { currentUpscale } from "./upscale-progress";
 import type {
   Brief,
+  CullDefect,
   JobImage,
   JobStatus,
   JobSummary,
@@ -51,6 +52,7 @@ type ImageRow = {
   verdict: Verdict;
   verdict_source: "qa" | "override" | "generation";
   reason: string;
+  cull_json: string | null;
   title: string | null;
   description: string | null;
   keywords_json: string | null;
@@ -121,6 +123,9 @@ function openDatabase(): DatabaseSync {
   const imageColumns = db.prepare("PRAGMA table_info(images)").all() as { name: string }[];
   if (!imageColumns.some((column) => column.name === "agency_rel")) {
     db.exec("ALTER TABLE images ADD COLUMN agency_rel TEXT");
+  }
+  if (!imageColumns.some((column) => column.name === "cull_json")) {
+    db.exec("ALTER TABLE images ADD COLUMN cull_json TEXT");
   }
   return db;
 }
@@ -243,6 +248,7 @@ export function insertImage(input: {
   verdict: Verdict;
   verdictSource: "qa" | "override" | "generation";
   reason: string;
+  cullDefects?: CullDefect[];
 }): void {
   const db = getDb();
   db.exec("BEGIN");
@@ -250,8 +256,8 @@ export function insertImage(input: {
     db.prepare(
       `INSERT INTO images (
         id, job_id, slot_index, prompt, style, requested_ratio, generate_ratio,
-        cropped, file_rel, verdict, verdict_source, reason, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        cropped, file_rel, verdict, verdict_source, reason, cull_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       input.id,
       input.jobId,
@@ -265,6 +271,7 @@ export function insertImage(input: {
       input.verdict,
       input.verdictSource,
       input.reason,
+      input.cullDefects && input.cullDefects.length > 0 ? JSON.stringify(input.cullDefects) : null,
       now(),
     );
     const keptDelta = input.verdict === "keep" ? 1 : 0;
@@ -275,6 +282,24 @@ export function insertImage(input: {
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;
+  }
+}
+
+function readCullDefects(raw: string | null | undefined): CullDefect[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((item) => {
+      if (!item || typeof item !== "object") return [];
+      const record = item as Record<string, unknown>;
+      if (typeof record.id !== "string" || typeof record.title !== "string" || typeof record.reason !== "string") {
+        return [];
+      }
+      return [{ id: record.id, title: record.title, reason: record.reason }];
+    });
+  } catch {
+    return [];
   }
 }
 
@@ -290,6 +315,7 @@ function imageFromRow(row: ImageRow): JobImage {
     verdict: row.verdict,
     verdictSource: row.verdict_source,
     reason: row.reason,
+    cullDefects: readCullDefects(row.cull_json),
     title: row.title,
     description: row.description,
     keywords: row.keywords_json
@@ -341,7 +367,7 @@ export function healParserMisses(jobId: string): number {
   db.exec("BEGIN");
   try {
     const update = db.prepare(
-      "UPDATE images SET verdict = 'keep', reason = ? WHERE id = ? AND verdict = 'reject'",
+      "UPDATE images SET verdict = 'keep', reason = ?, cull_json = NULL WHERE id = ? AND verdict = 'reject'",
     );
     let changed = 0;
     for (const id of ids) {
@@ -434,7 +460,7 @@ export function setImageVerdict(
   db.exec("BEGIN");
   try {
     db.prepare(
-      `UPDATE images SET verdict = ?, verdict_source = 'override', reason = ? WHERE id = ?`,
+      `UPDATE images SET verdict = ?, verdict_source = 'override', reason = ?, cull_json = NULL WHERE id = ?`,
     ).run(verdict, reason, imageId);
     db.prepare(
       `UPDATE jobs SET kept_count = MAX(0, kept_count + ?), updated_at = ? WHERE id = ?`,

@@ -1,26 +1,20 @@
 import sharp from "sharp";
-import type { Brief } from "./types";
+import type { Brief, CullDefect } from "./types";
 import { chatText, cullModelId, extractJson } from "./openrouter";
 import { CULL_MODEL_PREFERRED } from "./models";
 import { CLEAR_KEEP_REASON, isParserMiss } from "./cull-reason";
+import { cullChecklistPrompt, cullModuleById, type CullModule } from "./cull-checklist";
 
-const SYSTEM = `You are a strict microstock image reviewer.
-Return JSON only. No markdown. No reasoning. No extra keys.
-{"verdict":"keep" or "reject","reason":"una frase breve in italiano"}
-The verdict may also be tieni, scarta, sì, or no.
-The reason is one short Italian sentence a customer can read. No English words. No field names.
-Reject when you can see any of these:
-- extra or missing fingers
-- extra or missing limbs
-- broken, melted, or asymmetrical faces
-- nonsense, garbled, or unintended text
-- incoherent, melted, or impossible objects
-- an object that floats or hovers when it should rest on a surface. A conductor's baton in front of a music stand, not touching it, is a reject. Example reason: "La bacchetta è sospesa, non appoggia sul leggio."
-- a musical instrument built wrong. A piano whose black keys do not follow the real groups of two and three is a reject. Example reason: "I tasti neri del pianoforte non seguono lo schema giusto."
-The user message states whether a full border and an empty center are required.
-If a border is required, reject unless a border is visible on all four sides.
-If an empty center is required, reject unless the middle of the image is free of subjects and busy detail.
-One clear problem is enough to reject. If the image passes, verdict is keep.`;
+export type ReviewResult = {
+  verdict: "keep" | "reject";
+  reason: string;
+  defects: CullDefect[];
+};
+
+const KEPT: ReviewResult = { verdict: "keep", reason: CLEAR_KEEP_REASON, defects: [] };
+
+const UNSURE =
+  /\b(forse|probabilmente|non sono sicur[oa]|non è chiaro|non e chiaro|incerto|incerta|potrebbe|maybe|unsure|not sure|unclear|possibly|hard to tell)\b/i;
 
 const VERDICT_WORD =
   /^(keep|reject|tieni|tenere|tenuta|scarta|scartare|scartata|sì|si|yes|no|rifiuta|rifiutata|passa)(?=$|[^\p{L}\p{N}_])[:\-\s,.]*([\s\S]*)$/iu;
@@ -132,6 +126,54 @@ function loosePairs(text: string): Record<string, string> {
   return found;
 }
 
+function moduleForReason(reason: string): CullModule | undefined {
+  const text = reason.toLowerCase();
+  if (/bacchetta|\bbaton\b|leggio|music stand|sospes|floating|hover|non appoggia|gallegg/.test(text)) {
+    return cullModuleById("sospesi");
+  }
+  if (/dita|\bdito\b|pollice|fingers?|mano|mani|\bhand/.test(text)) return cullModuleById("anatomia");
+  if (/\b(arti|arto|braccio|braccia|gamba|gambe|limbs?|collo)\b/.test(text)) return cullModuleById("anatomia");
+  if (/viso|faccia|occhi|denti|orecch|faces?|asymmetr/.test(text)) return cullModuleById("volti");
+  if (/zampa|zampe|becco|animale|coda/.test(text)) return cullModuleById("animali");
+  if (/forchetta|rebbi|coltello|forbici|pettine|spazzolino/.test(text)) return cullModuleById("utensili");
+  if (/piatto|ciotola|bicchiere|tazza|bottiglia|posata/.test(text)) return cullModuleById("stoviglie");
+  if (/ombra|rifless|specchio|rifrazione/.test(text)) return cullModuleById("luce");
+  if (/cibo|frutta|pesce/.test(text)) return cullModuleById("cibo");
+  if (/cucitura|bottone|cerniera|scarpa|cappello|manica/.test(text)) return cullModuleById("abiti");
+  if (/porta|finestra|gradin|ringhiera|mensola|piastrel/.test(text)) return cullModuleById("architettura");
+  if (/ruota|bicicletta|volante|telaio/.test(text)) return cullModuleById("veicoli");
+  if (/testo|scritt|letter|logo|etichett|garbled|watermark|\btext\b/.test(text)) return cullModuleById("testi");
+  if (/ingranaggio|simmetr|contorno/.test(text)) return cullModuleById("geometria");
+  if (/prospettiva|profondità|profondita/.test(text)) return cullModuleById("prospettiva");
+  if (/sciolt|duplicat|texture|fantasma|framment/.test(text)) return cullModuleById("artefatti");
+  return undefined;
+}
+
+function defectFromReason(reason: string): CullDefect | null {
+  const module = moduleForReason(reason);
+  if (!module) return null;
+  return { id: module.id, title: module.title, reason };
+}
+
+function defectsFromRecord(record: Record<string, unknown> | null, fallback: string): CullDefect[] {
+  const raw = record?.defects ?? record?.difetti;
+  if (!Array.isArray(raw)) return [];
+  const found: CullDefect[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const fields = item as Record<string, unknown>;
+    const id = typeof fields.id === "string" ? fields.id.trim() : "";
+    const module = cullModuleById(id);
+    if (!module) continue;
+    const written = typeof fields.reason === "string" ? fields.reason : fallback;
+    if (UNSURE.test(written)) continue;
+    const reason = plainItalianReason(written) ?? italianDefect(written) ?? (plainItalianReason(fallback) ? fallback : null);
+    if (!reason || isParserMiss(reason)) continue;
+    found.push({ id: module.id, title: module.title, reason });
+  }
+  return found;
+}
+
 function decide(
   verdict: "keep" | "reject" | null,
   reason: string,
@@ -141,6 +183,7 @@ function decide(
     return { verdict: "keep", reason: plainItalianReason(reason) ?? CLEAR_KEEP_REASON };
   }
   if (verdict !== "reject") return null;
+  if (UNSURE.test(reason)) return { verdict: "keep", reason: CLEAR_KEEP_REASON };
   const italian = plainItalianReason(reason) ?? italianDefect(reason) ?? italianDefect(fullText);
   if (!italian || isParserMiss(italian)) return null;
   return { verdict: "reject", reason: italian };
@@ -149,8 +192,9 @@ function decide(
 /**
  * Reads a loose culling answer. Returns null when there is no clear keep
  * and no reject with a plain Italian reason. Parser text is never returned.
+ * Doubt is a keep, not a reject.
  */
-export function interpretReview(text: string): { verdict: "keep" | "reject"; reason: string } | null {
+export function interpretReview(text: string): ReviewResult | null {
   const source = text.replace(/[“”]/g, '"').replace(/[‘’]/g, "'").trim();
   if (!source) return null;
 
@@ -180,13 +224,24 @@ export function interpretReview(text: string): { verdict: "keep" | "reject"; rea
     fromWhole?.rest ||
     "";
 
-  return decide(verdict, reason, source);
+  const decided = decide(verdict, reason, source);
+  if (!decided) return null;
+  if (decided.verdict !== "reject") return { ...decided, defects: [] };
+  const listed = defectsFromRecord(record, decided.reason);
+  const inferred = defectFromReason(decided.reason);
+  return { ...decided, defects: listed.length > 0 ? listed : inferred ? [inferred] : [] };
 }
 
-export async function reviewImage(
-  jpeg: Buffer,
-  brief: Brief,
-): Promise<{ verdict: "keep" | "reject"; reason: string }> {
+/** One model reply. Unreadable text and doubt stay a keep. */
+export function settleReview(text: string): ReviewResult {
+  const parsed = interpretReview(text);
+  if (!parsed || parsed.verdict !== "reject") {
+    return parsed?.verdict === "keep" ? { ...parsed, defects: [] } : KEPT;
+  }
+  return parsed;
+}
+
+export async function reviewImage(jpeg: Buffer, brief: Brief): Promise<ReviewResult> {
   const preview = await sharp(jpeg, { failOn: "none" })
     .resize({ width: 1024, height: 1024, fit: "inside", withoutEnlargement: true })
     .jpeg({ quality: 80 })
@@ -199,31 +254,26 @@ export async function reviewImage(
     `Border required on all sides: ${brief.frames ? "yes" : "no"}.`,
     `Empty central copyspace required: ${brief.centralCopyspace ? "yes" : "no"}.`,
     `Text allowed: ${brief.noText ? "no" : "yes"}.`,
-    "Review the attached cropped image.",
+    "Review the attached image. One look, at this size. If you are not sure, keep it.",
   ].join(" ");
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const text = await chatText({
-        system: SYSTEM,
-        model,
-        temperature: 0,
-        maxTokens: 180,
-        reasoning,
-        user: [
-          { type: "text", text: user },
-          {
-            type: "image_url",
-            image_url: { url: `data:image/jpeg;base64,${preview.toString("base64")}` },
-          },
-        ],
-      });
-      const parsed = interpretReview(text);
-      if (parsed) return parsed;
-    } catch {
-      // A failed call is not a defect in the photo. Retry, then keep.
-    }
+  try {
+    const text = await chatText({
+      system: cullChecklistPrompt(),
+      model,
+      temperature: 0,
+      maxTokens: 420,
+      reasoning,
+      user: [
+        { type: "text", text: user },
+        {
+          type: "image_url",
+          image_url: { url: `data:image/jpeg;base64,${preview.toString("base64")}` },
+        },
+      ],
+    });
+    return settleReview(text);
+  } catch {
+    return KEPT;
   }
-
-  return { verdict: "keep", reason: CLEAR_KEEP_REASON };
 }

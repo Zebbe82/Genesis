@@ -168,6 +168,7 @@ async function runJob(jobId: string): Promise<void> {
         verdict: review.verdict,
         verdictSource: "qa",
         reason: redactSecrets(review.reason),
+        cullDefects: review.verdict === "reject" ? review.defects : [],
       });
       consecutiveErrors = 0;
     } catch (error) {
