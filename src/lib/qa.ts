@@ -74,6 +74,15 @@ export function plainItalianReason(raw: string): string | null {
 
 function italianDefect(raw: string): string | null {
   const text = raw.toLowerCase();
+  if (/fuori tema|non riguarda|off-theme|unrelated to the theme|not about the theme/.test(text)) {
+    return "L'immagine non riguarda il tema richiesto.";
+  }
+  if (/fuori posto|out of place|surreal|assurd|ombrello da spiaggia|beach umbrella|telescop|non c'entra/.test(text)) {
+    return "C'è un oggetto fuori posto nella scena.";
+  }
+  if (/testa tagliat|testa è tagliata|head is cut|head cut off|cropped head|face is cut|volto tagliat/.test(text)) {
+    return "La testa è tagliata dal bordo dell'inquadratura.";
+  }
   if (/bacchetta|\bbaton\b|leggio|music stand/.test(text)) {
     return "La bacchetta è sospesa, non appoggia sul leggio.";
   }
@@ -127,6 +136,13 @@ function loosePairs(text: string): Record<string, string> {
 
 function moduleForReason(reason: string): CullModule | undefined {
   const text = reason.toLowerCase();
+  if (/fuori tema|non riguarda|off-theme|unrelated/.test(text)) return cullModuleById("tema");
+  if (/fuori posto|out of place|surreal|assurd|non c'entra|beach umbrella|telescop/.test(text)) {
+    return cullModuleById("coerenza");
+  }
+  if (/testa tagliat|testa è tagliata|head is cut|head cut off|cropped head|volto tagliat/.test(text)) {
+    return cullModuleById("inquadratura");
+  }
   if (/bacchetta|\bbaton\b|leggio|music stand|sospes|floating|hover|non appoggia|gallegg/.test(text)) {
     return cullModuleById("sospesi");
   }
@@ -248,6 +264,11 @@ export async function reviewImage(jpeg: Buffer, brief: Brief): Promise<ReviewRes
   const model = await cullModelId();
 
   const user = [
+    `Requested theme, Italian: ${brief.themeIt || brief.themeEn}.`,
+    `Requested theme, English: ${brief.themeEn || brief.themeIt}.`,
+    "Reject the image when it does not depict or relate to that theme.",
+    "Reject absurd or out-of-place objects. This is commercial microstock, not surreal art.",
+    "Reject a head or face cut off by the frame in a full or medium shot. A deliberate close-up of hands at work may stay.",
     `Border required on all sides: ${brief.frames ? "yes" : "no"}.`,
     `Empty central copyspace required: ${brief.centralCopyspace ? "yes" : "no"}.`,
     `Text allowed: ${brief.noText ? "no" : "yes"}.`,

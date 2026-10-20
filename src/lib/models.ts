@@ -85,8 +85,8 @@ export const MODELS: readonly StockModel[] = [
   {
     id: "recraft/recraft-v4.1-flash",
     name: "Recraft V4.1 Flash",
-    role: "illustration",
-    blurb: "Illustrazione veloce, nello stile Recraft.",
+    role: "photo",
+    blurb: "Foto economiche nello stile Recraft, con rapporto esplicito.",
     aspectRatios: ["1:1", "4:3", "3:4", "16:9", "9:16"],
     usdPerImage: 0.007,
     priceIsEstimate: true,

@@ -32,12 +32,12 @@ The aspect ratio sent to OpenRouter is the nearest ratio that model accepts, nev
 
 The form can run 1, 2, or 4 generations at once (default 2). Each slot uses a different prompt. A prompt that culling rejects twice is abandoned. Near the target, new generations are capped to the number of kept images still needed. Upscale stays at two concurrent 4x Nomos8k processes.
 
-Culling prefers `qwen/qwen3-vl-235b-a22b-instruct` (about 0.0005 USD per check), then `anthropic/claude-haiku-5.5`, `google/gemini-3.1-flash-lite`, and `google/gemini-2.5-flash-lite`. The preview is resized to a long edge of about 1024 pixels. Parsing and prompt planning use `google/gemini-2.5-flash`. A saved model id that is no longer in the list falls back to FLUX 3 Klein.
+Culling prefers `qwen/qwen3-vl-235b-a22b-instruct` (about 0.0005 USD per check), then `anthropic/claude-haiku-5.5`, `google/gemini-3.1-flash-lite`, and `google/gemini-2.5-flash-lite`. The preview is resized to a long edge of about 1024 pixels. Parsing uses `google/gemini-2.5-flash`. Scene planning uses `google/gemini-3.1-flash-lite`, then a local bank of on-theme scenes. A saved model id that is no longer in the list falls back to FLUX 3 Klein. Every model generates photographs unless the theme is Illustrazioni e vettori or the custom prompt asks for an illustration.
 
 | Role | Name | Id | Price shown |
 | --- | --- | --- | --- |
 | Photoreal stock | FLUX 3 Klein | `black-forest-labs/flux-3-image-klein` | about 0.008 USD at 1K (default) |
-| Illustration | Recraft V4.1 Flash | `recraft/recraft-v4.1-flash` | about 0.007 USD |
+| Photoreal stock | Recraft V4.1 Flash | `recraft/recraft-v4.1-flash` | about 0.007 USD |
 | Photoreal stock | GPT-5 Image Mini | `openai/gpt-5-image-mini` | about 0.012 USD |
 | Photoreal stock | FLUX.2 Klein 4B | `black-forest-labs/flux.2-klein-4b` | about 0.014 USD |
 | Photoreal stock | Krea 2 Medium Turbo | `krea/krea-2-medium-turbo` | about 0.015 USD |

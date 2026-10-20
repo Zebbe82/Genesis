@@ -4,7 +4,7 @@ export type CullModule = {
   body: string;
 };
 
-/** Fifteen defect modules. The vision prompt is built from these, one block each. */
+/** Defect modules. The vision prompt is built from these, one block each. */
 export const CULL_MODULES: readonly CullModule[] = [
   {
     id: "anatomia",
@@ -81,13 +81,28 @@ export const CULL_MODULES: readonly CullModule[] = [
     title: "Artefatti di generazione",
     body: "Duplicazioni involontarie. Fusioni tra persone, animali e superfici. Oggetti che si sciolgono senza motivo. Bordi che spariscono. Texture che passano da un materiale all'altro, come il legno che continua sulla pelle. Frammenti geometrici. Copie fantasma. Piccoli oggetti di sfondo chiaramente deformati, non solo poco nitidi per la distanza.",
   },
+  {
+    id: "tema",
+    title: "Tema",
+    body: "L'immagine non raffigura il tema richiesto e non ha un legame visibile con quel tema. Un soggetto generico, un'altra stagione, o una scena che potrebbe essere qualsiasi cosa, si scarta.",
+  },
+  {
+    id: "coerenza",
+    title: "Coerenza della scena",
+    body: "Oggetti assurdi o fuori posto per uno stock commerciale. Un ombrello da spiaggia piantato su un tavolo da pranzo al chiuso. Un telescopio sul piano della cucina senza motivo. Un oggetto che non appartiene al luogo o all'azione. Non è una licenza artistica: si scarta.",
+  },
+  {
+    id: "inquadratura",
+    title: "Inquadratura",
+    body: "In un campo lungo o medio, la testa o il viso di una persona è tagliato dal bordo superiore o laterale in modo goffo. Non scartare un primo piano voluto delle mani che lavorano su un oggetto, né una persona girata di cui si vede comunque la testa intera.",
+  },
 ];
 
 export function cullModuleById(id: string): CullModule | undefined {
   return CULL_MODULES.find((module) => module.id === id);
 }
 
-/** System prompt: the fifteen modules in full, plus the keep/reject rule. */
+/** System prompt: every defect module in full, plus the keep/reject rule. */
 export function cullChecklistPrompt(): string {
   const modules = CULL_MODULES.map(
     (module, index) => `${index + 1}. ${module.title}\nid: ${module.id}\n${module.body}`,
@@ -98,8 +113,9 @@ export function cullChecklistPrompt(): string {
 Return JSON only. No markdown. No extra keys.
 {"verdict":"keep" or "reject","reason":"una frase breve in italiano","defects":[{"id":"one of: ${ids}","reason":"una frase breve in italiano"}]}
 The verdict may also be tieni, scarta, sì, or no. There is no third outcome.
-A defect counts only when it is visible. Do not invent errors on parts that are covered, cut out of frame, or too small to judge in this preview.
-Do not penalize surrealism, fantasy, stylization, unusual perspective, natural asymmetry, occlusion, legitimate blur, or unconventional design when the context justifies them.
+A defect counts only when it is visible. Do not invent errors on parts that are covered or too small to judge in this preview.
+This is commercial microstock. Reject a scene that is off the requested theme. Reject absurd or out-of-place objects, including a beach umbrella on an indoor dining table or a telescope on a kitchen counter. Do not excuse that as surrealism or stylization.
+Reject a head or face awkwardly sliced by the top or side border in a full or medium shot. A deliberate close-up of hands working on an object is allowed. Natural asymmetry, occlusion, and legitimate blur are allowed.
 A pleasing composition does not excuse a clear structural defect.
 Count parts when the number is conventional and visible: fingers, tines, wheels, handles, eyes. Check that each piece is attached to the right piece. Check contact points: feet, furniture legs, cutlery, hands.
 Do not infer a defect on a hidden part. If this preview is not sharp enough to be sure, do not declare the defect: verdict is keep.

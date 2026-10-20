@@ -126,7 +126,6 @@ export function HomeScreen() {
       customPrompt,
       targetCount,
       ratio: chosenRatio,
-      illustration: model.role === "illustration",
     });
     try {
       const response = await fetch("/api/jobs", {

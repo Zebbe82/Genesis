@@ -4,7 +4,7 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import { exiftool } from "exiftool-vendored";
 import { parseOrderLocally, constraintSentences } from "../src/lib/brief";
-import { FALLBACK_SUBJECTS, conceptFromKey, conceptOf, conceptsConflict } from "../src/lib/concepts";
+import { conceptFromKey, conceptOf, conceptsConflict } from "../src/lib/concepts";
 import { buildPlan, localAxes, promptForKeptCount } from "../src/lib/planner";
 import { engineFileRel, fitToRatio } from "../src/lib/crop";
 import { CULL_MODULES, cullChecklistPrompt } from "../src/lib/cull-checklist";
@@ -59,7 +59,8 @@ import {
   updateLocalSettings,
 } from "../src/lib/settings";
 import { simulateImage } from "../src/lib/simulate";
-import { CUSTOM_THEME, lottoSubject, stockBrief, themeChoices } from "../src/lib/themes";
+import { CUSTOM_THEME, lottoSubject, stockBrief, themeChoices, wantsIllustration } from "../src/lib/themes";
+import { scenesForTheme } from "../src/lib/theme-scenes";
 import { writeStockMetadata } from "../src/lib/metadata";
 import {
   DOWNLOAD_NEEDS_UPSCALE,
@@ -200,12 +201,33 @@ assert.equal(missed.reason, CLEAR_KEEP_REASON);
 assert.equal(missed.defects.length, 0);
 assert.equal(/verdetto incompleto|cernita non riuscita/i.test(missed.reason), false);
 const checklistPrompt = cullChecklistPrompt();
-assert.equal(CULL_MODULES.length, 15);
+assert.equal(CULL_MODULES.length, 18);
 for (const module of CULL_MODULES) {
   assert.equal(checklistPrompt.includes(module.title), true);
   assert.equal(checklistPrompt.includes(module.body), true);
 }
 assert.equal(/\bverifica\b/i.test(checklistPrompt), false);
+assert.equal(checklistPrompt.includes("Do not penalize surrealism"), false);
+assert.equal(checklistPrompt.includes("off the requested theme"), true);
+assert.equal(checklistPrompt.includes("beach umbrella"), true);
+const offTheme = interpretReview(
+  '{"verdict":"reject","reason":"The image is off-theme and not about the theme"}',
+);
+assert.equal(offTheme?.verdict, "reject");
+assert.match(offTheme?.reason ?? "", /tema/);
+assert.equal(offTheme?.defects[0]?.id, "tema");
+const misplaced = interpretReview(
+  '{"verdict":"reject","reason":"A beach umbrella is out of place on the dining table"}',
+);
+assert.equal(misplaced?.verdict, "reject");
+assert.match(misplaced?.reason ?? "", /fuori posto/);
+assert.equal(misplaced?.defects[0]?.id, "coerenza");
+const croppedHead = interpretReview(
+  '{"verdict":"reject","reason":"The head is cut off by the top edge in a medium shot"}',
+);
+assert.equal(croppedHead?.verdict, "reject");
+assert.match(croppedHead?.reason ?? "", /testa/);
+assert.equal(croppedHead?.defects[0]?.id, "inquadratura");
 const batonEnglish = interpretReview(
   '{"verdict":"reject","reason":"the conductor baton is floating in front of the music stand"}',
 );
@@ -301,7 +323,27 @@ assert.equal(conceptsConflict(pourConcept, sidePour, 1), true);
 assert.equal(conceptsConflict(pourConcept, anotherCup, 1), true);
 assert.equal(conceptsConflict(pourConcept, breadConcept, 1), false);
 assert.equal(conceptsConflict(pourConcept, sidePour, 0), false);
-assert.equal(FALLBACK_SUBJECTS.length >= 200, true);
+assert.equal(
+  conceptsConflict(
+    conceptOf("a decorated Christmas tree in a living room", ["Christmas"]),
+    conceptOf("Christmas gifts under a tree", ["Christmas"]),
+    1,
+  ),
+  false,
+);
+const christmasScenes = scenesForTheme("Christmas");
+assert.equal(christmasScenes.length >= 28, true);
+for (const item of christmasScenes) {
+  assert.match(item.scene, /Christmas/);
+  assert.equal(/\b(violin|umbrella|telescope|hammer|suitcase|apron)\b/i.test(item.scene), false);
+}
+const dogScenes = scenesForTheme("a dog");
+assert.equal(dogScenes.length >= 25, true);
+for (const item of dogScenes) assert.match(item.scene, /a dog/);
+assert.equal(wantsIllustration("Natale", ""), false);
+assert.equal(wantsIllustration("Illustrazioni e vettori", ""), true);
+assert.equal(wantsIllustration(CUSTOM_THEME, "un'illustrazione di un gatto"), true);
+assert.equal(getModel("recraft/recraft-v4.1-flash")?.role, "photo");
 const pourPlan = buildPlan({
   brief: {
     themeIt: "colazione",
@@ -317,45 +359,20 @@ const pourPlan = buildPlan({
   modelId: "black-forest-labs/flux-3-image-klein",
   safetyCap: 24,
   variety: 1,
-  axes: {
-    subjects: [
-      "milk poured into a cup of coffee",
-      "cream cascading into a latte from the left",
-      "another cup of coffee on a saucer",
-      "espresso poured into a glass demitasse",
-      "a stream of milk flowing into a mug",
-      "a baker scoring a loaf of bread",
-      "a cyclist beside a red bicycle",
-      "a violin on a wooden chair",
-    ],
-    settings: [
-      "a stone courtyard",
-      "a quiet library aisle",
-      "a hillside orchard",
-      "a harbor pier",
-      "a pottery workshop",
-      "a sunlit attic",
-    ],
-    framings: [
-      "wide environmental framing",
-      "medium framing",
-      "close detail framing",
-      "overhead framing",
-      "low-angle framing",
-      "off-center framing",
-    ],
-    lights: [
-      "soft morning light",
-      "warm afternoon light",
-      "cool overcast light",
-      "window light",
-      "blue hour",
-      "soft diffused studio light",
-    ],
-  },
+  scenes: [
+    "milk poured into a cup of coffee during breakfast",
+    "cream cascading into a latte from the left during breakfast",
+    "another cup of coffee on a saucer during breakfast",
+    "espresso poured into a glass demitasse during breakfast",
+    "a stream of milk flowing into a mug during breakfast",
+  ],
 });
 assert.equal(pourPlan.length, 24);
 assert.equal(new Set(pourPlan.map((slot) => slot.prompt)).size, 24);
+for (const slot of pourPlan) {
+  assert.match(slot.prompt, /breakfast/i);
+  assert.equal(/\b(violin|umbrella|telescope|hammer|suitcase|apron)\b/i.test(slot.prompt), false);
+}
 assert.equal(
   pourPlan.filter((slot) => /pour|cup|latte|coffee|milk|espresso|cascad/i.test(slot.prompt)).length,
   1,

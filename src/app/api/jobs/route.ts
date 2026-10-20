@@ -1,8 +1,8 @@
 import { briefIssues } from "@/lib/brief";
 import { createJob, listJobSummaries } from "@/lib/db";
 import { MAX_TARGET, SAFETY_MULTIPLIER, resolveModelId } from "@/lib/models";
-import { chatText, extractJson, isOpenRouterCreditError, openRouterConfigured } from "@/lib/openrouter";
-import { buildPlan, clampVariety, localAxes, type Axes } from "@/lib/planner";
+import { buildPlan, clampVariety } from "@/lib/planner";
+import { planThemeScenes } from "@/lib/scene-plan";
 import { startBlocker } from "@/lib/preflight";
 import { providerForModel } from "@/lib/providers";
 import { redactSecrets } from "@/lib/redact";
@@ -36,41 +36,6 @@ function asBrief(value: unknown): Brief | null {
     noText: record.noText !== false,
     notes: Array.isArray(record.notes) ? record.notes.map((note) => String(note)) : [],
   };
-}
-
-async function axesFor(brief: Brief): Promise<Axes | undefined> {
-  if (!openRouterConfigured()) return undefined;
-  try {
-    const text = await chatText({
-      system: `Return JSON only with diverse English microstock coverage axes:
-{"subjects":["12 concrete different subjects"],"settings":["8 settings"],"framings":["6 framings"],"lights":["6 lighting descriptions"]}
-A concept is the action plus the main object. Camera angle, lighting, and rewording are not a new concept.
-"Milk poured into coffee", "cream cascading into a latte from the side", and "another cup of coffee" are one concept: return at most one subject from that family.
-Each subject must be a different concept and a different composition. Stay on the theme. Do not ask for text in the image. Avoid hand close-ups. When a subject includes a person, they are small, turned away, or partly out of frame.`,
-      temperature: 0.7,
-      user: `Theme: ${brief.themeEn}. Italian order theme: ${brief.themeIt}. Frames: ${brief.frames}. Empty center: ${brief.centralCopyspace}.`,
-      timeoutMs: 45_000,
-    });
-    const parsed = extractJson(text) as Partial<Axes>;
-    if (!Array.isArray(parsed.subjects) || parsed.subjects.length < 4) return undefined;
-    return {
-      subjects: parsed.subjects.map((item) => String(item)).slice(0, 16),
-      settings: Array.isArray(parsed.settings)
-        ? parsed.settings.map((item) => String(item)).slice(0, 10)
-        : localAxes(brief.themeEn).settings,
-      framings: Array.isArray(parsed.framings)
-        ? parsed.framings.map((item) => String(item)).slice(0, 8)
-        : localAxes(brief.themeEn).framings,
-      lights: Array.isArray(parsed.lights)
-        ? parsed.lights.map((item) => String(item)).slice(0, 8)
-        : localAxes(brief.themeEn).lights,
-    };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "planner";
-    if (isOpenRouterCreditError(error)) throw error;
-    console.warn("prompt planner fallback", redactSecrets(message));
-    return undefined;
-  }
 }
 
 export async function POST(request: Request) {
@@ -130,13 +95,14 @@ async function createBatch(request: Request) {
   }
 
   const safetyCap = targetCount * SAFETY_MULTIPLIER;
-  const axes = await axesFor(brief);
+  const variety = clampVariety(Number(body?.variety ?? 1));
+  const scenes = await planThemeScenes({ brief, count: safetyCap, variety });
   const plan = buildPlan({
     brief,
     modelId: model.id,
     safetyCap,
-    axes,
-    variety: clampVariety(Number(body?.variety ?? 1)),
+    scenes,
+    variety,
   });
   const id = crypto.randomUUID();
   createJob({

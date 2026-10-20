@@ -88,7 +88,16 @@ export const STOCK_THEMES: readonly StockTheme[] = [
   { it: "Arte", en: "art" },
   { it: "Texture", en: "a material texture" },
   { it: "Sfondo", en: "an empty background with copy space" },
+  { it: "Illustrazioni e vettori", en: "illustrations and vectors" },
 ] as const;
+
+const ILLUSTRATION_THEME = "Illustrazioni e vettori";
+
+/** Photos, unless the user picked the illustration theme or asked for one. */
+export function wantsIllustration(themeIt: string, customPrompt: string): boolean {
+  if (themeIt === ILLUSTRATION_THEME) return true;
+  return /illustraz|vettori|vettoriale|\bvector\b|\billustration\b/i.test(customPrompt);
+}
 
 export const CUSTOM_THEME = "Personalizzato";
 
@@ -108,7 +117,7 @@ export function stockBrief(input: {
   customPrompt: string;
   targetCount: number;
   ratio: string;
-  illustration: boolean;
+  illustration?: boolean;
 }): {
   themeIt: string;
   themeEn: string;
@@ -122,11 +131,12 @@ export function stockBrief(input: {
 } {
   const subject = lottoSubject(input.themeIt, input.customPrompt);
   const known = STOCK_THEMES.find((theme) => theme.it === input.themeIt);
+  const illustration = input.illustration ?? wantsIllustration(input.themeIt, input.customPrompt);
   return {
     themeIt: subject,
     themeEn: input.themeIt === CUSTOM_THEME ? subject : known?.en || subject,
-    photoCount: input.illustration ? 0 : input.targetCount,
-    illustrationCount: input.illustration ? input.targetCount : 0,
+    photoCount: illustration ? 0 : input.targetCount,
+    illustrationCount: illustration ? input.targetCount : 0,
     ratios: [{ ratio: input.ratio, count: input.targetCount }],
     frames: false,
     centralCopyspace: false,

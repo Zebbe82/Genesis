@@ -468,113 +468,23 @@ export function conceptFromKey(key: string): Concept {
   };
 }
 
-function overlap(left: string[], right: string[]): number {
-  if (left.length === 0 || right.length === 0) return 0;
-  const rightSet = new Set(right);
-  let shared = 0;
-  for (const token of left) {
-    if (rightSet.has(token)) shared += 1;
-  }
-  return shared / (left.length + right.length - shared);
-}
-
 function bare(concept: Concept): boolean {
   return concept.gestures.length === 0 && concept.objects.length === 0 && concept.tokens.length === 0;
 }
 
-/** Variety 0 never conflicts. At 1, a shared gesture, object, or rewording does. */
+/**
+ * Variety 0 never conflicts.
+ * Above 0, only a near-duplicate conflicts: two empty scenes, the same gesture
+ * plus a shared object, two shared object families, or two shared content words
+ * after the theme has been removed. One shared word is not enough.
+ */
 export function conceptsConflict(left: Concept, right: Concept, variety: number): boolean {
   if (!(variety > 0)) return false;
-  const limit = 2 * (1 - variety);
-  let score = 0;
-  if (left.gestures.some((gesture) => right.gestures.includes(gesture))) score += 1;
-  if (left.objects.some((object) => right.objects.includes(object))) score += 1;
-  if (bare(left) && bare(right)) score += 1;
-  const shared = overlap(left.tokens, right.tokens);
-  if (shared >= 0.5) score += 1;
-  else if (shared >= 0.34) score += 0.6;
-  if (variety >= 0.75 && left.tokens.some((token) => right.tokens.includes(token))) score += 1;
-  return score > limit;
-}
-
-/** Concrete nouns that are not a cup, a pour, coffee, or milk. */
-const FALLBACK_NOUNS = `
-bicycle violin lantern apron satchel ladder kite bell bowl blanket desk chair basket hammer umbrella
-telescope suitcase cushion notebook scissors easel drum flute anchor saddle mailbox fence gate tent
-canoe shovel rake broom clock mirror compass typewriter fountain wheelbarrow harp loom anvil quill
-globe trunk wagon spool thimble helmet scarf glove boot sandal coat jacket sweater vest pillow quilt
-rug curtain bookshelf cabinet drawer stool bench crate barrel bucket rope chain nail screw hinge latch
-wallet purse backpack briefcase folder stamp envelope postcard guitar trumpet cello banjo accordion
-harmonica microphone radio piano kettle skillet spatula whisk tongs peeler grater colander platter
-napkin tablecloth candlestick lanterns fern cactus succulent sunflower tulip daisy orchid lavender
-rosemary thyme basil ivy moss pinecone acorn wreath bouquet wrench pliers chisel mallet sandpaper
-palette canvas yarn needle thread button zipper bead ribbon lighthouse windmill barn cottage cabin
-pier bridge tower castle greenhouse sparrow robin heron fox deer rabbit turtle owl swan horse sheep
-goat rooster sparrowhawk wheelbarrows accordionist bookshelf ladderback satchels cushions notebooks
-anchors saddles mailboxes fountains wheelbarrow harpists looms anvils quills globes trunks wagons
-spools thimbles helmets scarves gloves boots sandals coats jackets sweaters vests pillows quilts rugs
-curtains bookshelves cabinets drawers stools benches crates barrels buckets ropes chains nails screws
-hinges latches wallets purses backpacks briefcases folders stamps envelopes postcards guitars trumpets
-cellos banjos accordions harmonicas microphones radios pianos kettles skillets spatulas whisks tongs
-peelers graters colanders platters napkins tablecloths candlesticks ferns cacti succulents sunflowers
-tulips daisies orchids lavenders rosemaries basils ivies mosses pinecones acorns wreaths bouquets
-wrenches pliers chisels mallets palettes canvases yarns needles threads buttons zippers beads ribbons
-lighthouses windmills barns cottages cabins piers bridges towers castles greenhouses sparrows robins
-herons foxes deer rabbits turtles owls swans horses sheep goats roosters compasses typewriters
-fountains flutes drums easels scissors notebooks cushions suitcases telescopes umbrellas hammers
-baskets chairs desks blankets bowls bells kites ladders satchels aprons lanterns violins bicycles
-sextant barometer hourglass metronome tripod monopod lenshood viewfinder darkcloth bellows shutter
-tripods sextants barometers metronomes bellows shutters kevlar kayak paddle lifevest oar rowboat
-dinghy skiff schooner mast rigging buoy channelmarker breakwater jetty quay wharf drydock boatyard
-sawhorse workbench vise clamp caliper ruler protractor triangle squarelevel plumbob chalkline
-toolbox cratewood pegboard hookrail malletset dowel spindle lathe chiselroll oilstone strop rasp
-filecard burnisher gouge adze froe drawknife spokeshave inshave scorp travisher
-abacus alembic amulet astrolabe awl axle badge bandana binoculars birdbath birdhouse
-blotter bobbin bookend boomerang boulder bracelet brick buckle bulldozer bust
-candelabra canister carousel cart cashbox cauldron chalkboard clapper clarinet clasp
-cleat cloak clogs cobblestone coin collar column comb corbel corkboard cradle crank
-crock crowbar dice doorknob doormat dovetail drumstick dustpan earring eggbeater emblem
-feather fiddle fig figurehead finial firewood flag footstool fossil gavel gear gimbal
-girder gong grapnel gravestone grinder hammock handbell handtruck hanger harness hasp
-hatbox hayfork headstone hoe hood hook horseshoe hose hubcap inkwell jackplane jewel
-keel keystone kindling knapsack knob lamp lampshade lattice lectern lifebuoy lock log
-luggage magnet mannequin mantel marble mask mattock medal megaphone millstone mitten
-mosaic nameplate nest nib notepad oarlock obelisk ocarina oilcan organ ornament ottoman
-pail paintbrush parasol pedestal pincushion plaque plow pocketwatch podium pouch pulley
-pump puzzle railing ratchet reed reel rocker rollingpin rudder sail sampler saw scale
-scoop shears shelf shell shield shoe shuttle sickle sieve sled snare spade sphere
-spoon staff stair stake staple statue stencil stove strap sundial tambourine tapestry
-tassel ticket tile totem towel trestle trophy trowel tub tweezers vane vault watch
-weathercock wedge wheel whetstone whistle winch windchime windowbox wire wok yoke
-`.trim().split(/\s+/);
-
-const FORBIDDEN_FALLBACK = /pour|cup|latte|coffee|milk|espresso|cascad|glass|mug|cream|foam|froth|loaf|baguette|bike/i;
-
-function roughRoot(word: string): string {
-  if (word.length > 4 && word.endsWith("es")) return word.slice(0, -2);
-  if (word.length > 4 && word.endsWith("s") && !word.endsWith("ss")) return word.slice(0, -1);
-  return word;
-}
-
-function uniqueNouns(words: string[]): string[] {
-  const seen = new Set<string>();
-  const nouns: string[] = [];
-  for (const word of words) {
-    const noun = word.toLowerCase();
-    const root = roughRoot(noun);
-    if (noun.length <= 3 || seen.has(noun) || seen.has(root) || FORBIDDEN_FALLBACK.test(noun)) continue;
-    if (STOP.has(noun) || lookup(GESTURE_INDEX, noun) || lookup(OBJECT_INDEX, noun)) continue;
-    seen.add(noun);
-    seen.add(root);
-    nouns.push(noun);
-  }
-  return nouns;
-}
-
-export const FALLBACK_SUBJECTS = uniqueNouns(FALLBACK_NOUNS);
-
-export function fallbackSubject(index: number): string | null {
-  const noun = FALLBACK_SUBJECTS[index];
-  if (!noun) return null;
-  return `a ${noun}`;
+  if (bare(left) && bare(right)) return true;
+  const sharedObjects = left.objects.filter((object) => right.objects.includes(object));
+  const sharedGesture = left.gestures.some((gesture) => right.gestures.includes(gesture));
+  if (sharedGesture && sharedObjects.length > 0) return true;
+  if (sharedObjects.length >= 2) return true;
+  const sharedTokens = left.tokens.filter((token) => right.tokens.includes(token));
+  return sharedTokens.length >= 2;
 }

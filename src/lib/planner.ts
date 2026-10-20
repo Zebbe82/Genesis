@@ -1,14 +1,8 @@
 import { apportion } from "./apportion";
 import { constraintSentences } from "./brief";
-import {
-  conceptFromKey,
-  conceptKey,
-  conceptOf,
-  conceptsConflict,
-  fallbackSubject,
-  type Concept,
-} from "./concepts";
+import { conceptFromKey, conceptKey, conceptOf, conceptsConflict, type Concept } from "./concepts";
 import { getModel, previewRatio } from "./models";
+import { assembleThemeScenes, scenesForTheme } from "./theme-scenes";
 import type { Brief, PlannedPrompt, Style } from "./types";
 
 export type Axes = {
@@ -18,24 +12,9 @@ export type Axes = {
   lights: string[];
 };
 
-const PHOTO_TREATMENTS = [
-  "documentary stock photograph",
-  "lifestyle stock photograph",
-  "still-life stock photograph",
-  "environmental stock photograph",
-  "natural-light product photograph",
-];
-
-const ILLUSTRATION_TREATMENTS = [
-  "gouache illustration",
-  "flat graphic illustration",
-  "colored pencil illustration",
-  "watercolor illustration",
-  "editorial ink-and-wash illustration",
-  "paper-cut illustration",
-  "linocut-inspired illustration",
-  "soft painted illustration",
-];
+const PHOTO_LEAD = "Photorealistic commercial microstock photograph of one coherent scene.";
+const ILLUSTRATION_LEAD =
+  "Original microstock illustration, not a photograph, of one coherent scene.";
 
 const DEFAULT_FRAMINGS = [
   "wide environmental framing",
@@ -55,46 +34,11 @@ const DEFAULT_LIGHTS = [
   "soft diffused studio light",
 ];
 
-const DEFAULT_SETTINGS = [
-  "a lived-in interior",
-  "an outdoor seasonal landscape",
-  "a quiet street",
-  "a wooden table",
-  "a bright studio backdrop",
-  "a workshop or market",
-  "a window ledge",
-  "a park or garden",
-];
-
-const FALLBACK_SCAN = 4000;
-
-const ACCENTS = [
-  "deep red accent",
-  "forest green accent",
-  "ochre accent",
-  "slate blue accent",
-  "cream and charcoal",
-  "copper accent",
-];
-
 export function localAxes(themeEn: string): Axes {
-  const theme = themeEn.trim() || "the subject";
+  const scenes = scenesForTheme(themeEn);
   return {
-    subjects: [
-      `a clear hero view of ${theme}`,
-      `a quiet detail of ${theme}`,
-      `an environmental story about ${theme}`,
-      `a tabletop arrangement of ${theme}`,
-      `a seasonal outdoor moment of ${theme}`,
-      `a clean studio setup featuring ${theme}`,
-      `an interior backdrop built around ${theme}`,
-      `textures and materials that suggest ${theme}`,
-      `a solitary object that stands for ${theme}`,
-      `a workplace or market connected to ${theme}`,
-      `a wide establishing scene of ${theme}`,
-      `a small narrative moment about ${theme}`,
-    ],
-    settings: DEFAULT_SETTINGS,
+    subjects: scenes.map((item) => item.scene),
+    settings: scenes.map((item) => item.scene),
     framings: DEFAULT_FRAMINGS,
     lights: DEFAULT_LIGHTS,
   };
@@ -127,82 +71,9 @@ function pick<T>(items: readonly T[], index: number): T {
   return items[index % items.length]!;
 }
 
-function variableText(
-  brief: Brief,
-  axes: Axes,
-  style: Style,
-  index: number,
-  salt: number,
-): string {
-  const pointer = index + salt * 17;
-  const subject = pick(axes.subjects, pointer);
-  const setting = pick(axes.settings, pointer * 3 + 1);
-  const framing = pick(axes.framings, pointer * 5 + 2);
-  const light = pick(axes.lights, pointer * 7 + 3);
-  const accent = pick(ACCENTS, pointer);
-  const treatments = style === "photo" ? PHOTO_TREATMENTS : ILLUSTRATION_TREATMENTS;
-  const treatment = pick(treatments, pointer * 2);
-  const people =
-    pointer % 3 === 1
-      ? "Include one adult seen from the side or from behind, hands not featured."
-      : "No people in the frame.";
-  const lead =
-    style === "photo"
-      ? `Photorealistic ${treatment} of ${subject}, set in ${setting}.`
-      : `${treatment[0]?.toUpperCase()}${treatment.slice(1)} of ${subject}, set in ${setting}. Original microstock illustration, not a photograph.`;
-
-  return `${lead} ${framing}, ${light}. Color note: ${accent}. ${people}`;
-}
-
 export function clampVariety(value: number): number {
   if (!Number.isFinite(value)) return 1;
   return Math.min(1, Math.max(0, value));
-}
-
-function narrowAxis(items: string[], variety: number): string[] {
-  const count = Math.max(1, Math.round(1 + (items.length - 1) * variety));
-  return items.slice(0, count);
-}
-
-function renderScene(
-  style: Style,
-  subject: string,
-  setting: string,
-  framing: string,
-  light: string,
-  accent: string,
-  treatment: string,
-  people: string,
-): string {
-  const lead =
-    style === "photo"
-      ? `Photorealistic ${treatment} of ${subject}, set in ${setting}.`
-      : `${treatment[0]?.toUpperCase()}${treatment.slice(1)} of ${subject}, set in ${setting}. Original microstock illustration, not a photograph.`;
-  return `${lead} ${framing}, ${light}. Color note: ${accent}. ${people}`;
-}
-
-function chooseSpread(pool: string[], used: Map<string, number>, variety: number): string {
-  if (pool.length === 0) return "";
-  if (variety >= 0.75) {
-    const unused = pool.find((item) => !used.has(item));
-    if (unused) return unused;
-  }
-  let best = pool[0]!;
-  let bestCount = used.get(best) ?? 0;
-  for (const item of pool) {
-    const count = used.get(item) ?? 0;
-    if (count < bestCount) {
-      best = item;
-      bestCount = count;
-    }
-  }
-  return best;
-}
-
-function peopleLine(index: number): string {
-  return index % 3 === 1
-    ? "Include one adult seen from the side or from behind, hands not featured."
-    : "No people in the frame.";
 }
 
 /** Prompts in lot order, without a near-duplicate concept when variety is above 0. */
@@ -244,30 +115,22 @@ export function buildPlan(options: {
   brief: Brief;
   modelId: string;
   safetyCap: number;
-  axes?: Axes;
-  /** 0 keeps subjects, light, and angles similar. 1 uses the full spread. Price is untouched. */
+  /** Complete on-theme scenes. When omitted, the local theme bank is used. */
+  scenes?: readonly string[];
+  /** 0 stays on the first scene. 1 uses the full on-theme bank. Price is untouched. */
   variety?: number;
 }): PlannedPrompt[] {
   const model = getModel(options.modelId);
   if (!model) throw new Error("Modello sconosciuto");
   const brief = options.brief;
-  const axes = options.axes ?? localAxes(brief.themeEn);
   const variety = clampVariety(options.variety ?? 1);
-  const safeAxes: Axes = {
-    subjects: narrowAxis(
-      axes.subjects.length > 0 ? axes.subjects : localAxes(brief.themeEn).subjects,
-      variety,
-    ),
-    settings: narrowAxis(
-      axes.settings.length > 0 ? axes.settings : DEFAULT_SETTINGS,
-      variety,
-    ),
-    framings: narrowAxis(
-      axes.framings.length > 0 ? axes.framings : DEFAULT_FRAMINGS,
-      variety,
-    ),
-    lights: narrowAxis(axes.lights.length > 0 ? axes.lights : DEFAULT_LIGHTS, variety),
-  };
+  const theme = brief.themeEn.trim() || brief.themeIt.trim() || "the subject";
+  const scenes = assembleThemeScenes({
+    themeEn: theme,
+    drafts: options.scenes ?? [],
+    count: options.safetyCap,
+    variety,
+  });
 
   const [photoCount] = apportion(
     [brief.photoCount, brief.illustrationCount],
@@ -290,87 +153,20 @@ export function buildPlan(options: {
   );
 
   const plan: PlannedPrompt[] = [];
+  const total = variety <= 0 ? options.safetyCap : Math.min(options.safetyCap, scenes.length);
 
-  if (variety <= 0) {
-    for (let index = 0; index < options.safetyCap; index += 1) {
-      const style = styles[index] ?? "photo";
-      const requestedRatio = ratios[index] ?? brief.ratios[0]?.ratio ?? "3:2";
-      const choice = previewRatio(options.modelId, requestedRatio);
-      const variable = variableText(brief, safeAxes, style, index, 0);
-      const constraints = constraintSentences(brief, choice.crop, choice.requested);
-      const subject = safeAxes.subjects[0] ?? brief.themeEn;
-      plan.push({
-        index,
-        style,
-        requestedRatio: choice.requested,
-        generateRatio: choice.generated,
-        crop: choice.crop,
-        far: choice.far,
-        prompt: `${variable} ${constraints}`,
-        conceptKey: conceptKey(conceptOf(subject, [brief.themeEn])),
-        variety,
-        framing: safeAxes.framings[0],
-      });
-    }
-    return plan;
-  }
-
-  const accepted: Concept[] = [];
-  const usedPrompts = new Set<string>();
-  const framingUse = new Map<string, number>();
-  const settingUse = new Map<string, number>();
-  let fallbackCursor = 0;
-
-  for (let index = 0; index < options.safetyCap; index += 1) {
+  for (let index = 0; index < total; index += 1) {
     const style = styles[index] ?? "photo";
     const requestedRatio = ratios[index] ?? brief.ratios[0]?.ratio ?? "3:2";
     const choice = previewRatio(options.modelId, requestedRatio);
-    const framing = chooseSpread(safeAxes.framings, framingUse, variety);
-    const setting = chooseSpread(safeAxes.settings, settingUse, variety);
-    const light = pick(safeAxes.lights, index);
-    const accent = pick(ACCENTS, index);
-    const treatments = style === "photo" ? PHOTO_TREATMENTS : ILLUSTRATION_TREATMENTS;
-    const treatment = pick(treatments, index);
-    const people = peopleLine(index);
-
-    let subject = "";
-    let concept: Concept | null = null;
-    for (const candidate of safeAxes.subjects) {
-      const next = conceptOf(candidate, [brief.themeEn]);
-      if (accepted.some((previous) => conceptsConflict(previous, next, variety))) continue;
-      subject = candidate;
-      concept = next;
-      break;
-    }
-    if (!concept) {
-      while (fallbackCursor < FALLBACK_SCAN) {
-        const candidate = fallbackSubject(fallbackCursor);
-        fallbackCursor += 1;
-        if (!candidate) break;
-        const next = conceptOf(candidate, [brief.themeEn]);
-        if (accepted.some((previous) => conceptsConflict(previous, next, variety))) continue;
-        subject = candidate;
-        concept = next;
-        break;
-      }
-    }
-
-    let duplicate = false;
-    if (!concept) {
-      duplicate = true;
-      subject = `a lantern reference plate ${index + 1}`;
-      concept = accepted[0] ?? conceptOf(subject, [brief.themeEn]);
-    }
-
-    let variable = renderScene(style, subject, setting, framing, light, accent, treatment, people);
-    if (duplicate || usedPrompts.has(variable)) {
-      variable = `${variable} Reference plate ${index + 1}.`;
-    }
-    usedPrompts.add(variable);
-    if (!duplicate) accepted.push(concept);
-    if (framing) framingUse.set(framing, (framingUse.get(framing) ?? 0) + 1);
-    if (setting) settingUse.set(setting, (settingUse.get(setting) ?? 0) + 1);
-
+    const scene = (variety <= 0 ? scenes[0] : scenes[index]) ?? `A scene about ${theme}`;
+    const framing = pick(DEFAULT_FRAMINGS, index);
+    const light = pick(DEFAULT_LIGHTS, index);
+    const lead = style === "illustration" ? ILLUSTRATION_LEAD : PHOTO_LEAD;
+    const body = scene.toLowerCase().includes(theme.toLowerCase())
+      ? scene
+      : `${scene}. This is a coherent ${theme} scene`;
+    const variable = `${lead} ${body}. ${framing}, ${light}. Keep people fully inside the frame unless this is a deliberate close-up of the work.`;
     const constraints = constraintSentences(brief, choice.crop, choice.requested);
     plan.push({
       index,
@@ -380,7 +176,7 @@ export function buildPlan(options: {
       crop: choice.crop,
       far: choice.far,
       prompt: `${variable} ${constraints}`,
-      conceptKey: conceptKey(concept),
+      conceptKey: conceptKey(conceptOf(body, [theme])),
       variety,
       framing,
     });
