@@ -24,12 +24,19 @@ import {
   knownPhotoKeyworderCredits,
   rememberPhotoKeyworderCredits,
 } from "./photokeyworder";
+import { promptForKeptCount } from "./planner";
 import { providerForModel } from "./providers";
 import { reviewImage } from "./qa";
 import { redactSecrets } from "./redact";
 import { clampLongSide, explicitAspectRatio } from "./ratios";
 import { readLocalSettings, agencyExportName, publishAgencyJpeg } from "./settings";
-import { NOT_THE_AGENCY_FILE, UpscaleError, VULKAN_MISSING, upscaleToAgency } from "./upscale";
+import {
+  NOT_THE_AGENCY_FILE,
+  UpscaleError,
+  VULKAN_MISSING,
+  isGpuMemoryFailure,
+  upscaleToAgency,
+} from "./upscale";
 import { beginUpscale, endUpscale } from "./upscale-progress";
 import type { JobRow } from "./db";
 import type { PhotoKeyworderMetadata } from "./photokeyworder";
@@ -56,6 +63,26 @@ function clientError(error: unknown, fallback: string): string {
 
 const PK_EMPTY =
   "Credito PhotoKeyworder esaurito. Le immagini già keywordate restano. Il lotto non si scarica finché non sono tutte keywordate.";
+
+/** Two attempts of the current prompt. Never more. */
+export const GENERATION_LANES = 2;
+
+/** Two Nomos8k upscales. Never three. Drops to one after a GPU memory failure. */
+export const UPSCALE_LANES = 2;
+
+export const EXTRA_KEEP_REASON = "Questo tentativo non conta: il prompt è già stato tenuto.";
+
+export function generationWidth(attemptCount: number, safetyCap: number): number {
+  if (!Number.isFinite(attemptCount) || !Number.isFinite(safetyCap)) return 0;
+  if (attemptCount >= safetyCap) return 0;
+  return Math.min(GENERATION_LANES, safetyCap - attemptCount);
+}
+
+export function nextUpscaleLanes(current: number, gpuMemoryFailure: boolean): number {
+  const lanes = Math.min(UPSCALE_LANES, Math.max(1, Math.floor(current) || 1));
+  if (gpuMemoryFailure && lanes > 1) return 1;
+  return lanes;
+}
 
 function creditExhausted(error: unknown): boolean {
   const message = error instanceof Error ? error.message : "";
@@ -108,7 +135,7 @@ async function runJob(jobId: string): Promise<void> {
     }
 
     const plan = readPlan(row);
-    const slot = plan[row.attempt_count];
+    const slot = promptForKeptCount(plan, row.kept_count);
     if (!slot) {
       await finishCulling(row);
       return;
@@ -132,71 +159,253 @@ async function runJob(jobId: string): Promise<void> {
       return;
     }
 
-    const imageId = crypto.randomUUID();
-    try {
-      const model = getModel(row.model_id);
-      const raw = await provider.generate({
-        modelId: row.model_id,
-        prompt: slot.prompt,
-        aspectRatio: explicitAspectRatio(slot.generateRatio),
-        resolution: generationTier(model),
-        quality: model?.quality,
-      });
-      const fitted = await fitToRatio(
-        raw,
-        slot.requestedRatio,
-        clampLongSide(row.long_side),
-      );
-      const relative = path.join("jobs", jobId, `${imageId}.jpg`);
-      const absolute = absoluteImagePath(relative);
-      fs.mkdirSync(path.dirname(absolute), { recursive: true });
-      fs.writeFileSync(absoluteImagePath(engineFileRel(relative)), await engineJpeg(raw));
-      fs.writeFileSync(absolute, fitted.jpeg);
+    const width = generationWidth(row.attempt_count, row.safety_cap);
+    if (width < 1) {
+      await finishCulling(row);
+      return;
+    }
 
-      const review = await reviewImage(fitted.jpeg, readBrief(row));
+    const brief = readBrief(row);
+    const model = getModel(row.model_id);
+    const attempts = await Promise.all(
+      Array.from({ length: width }, () =>
+        generateAttempt({
+          jobId,
+          provider,
+          modelId: row.model_id,
+          prompt: slot.prompt,
+          aspectRatio: explicitAspectRatio(slot.generateRatio),
+          requestedRatio: slot.requestedRatio,
+          resolution: generationTier(model),
+          quality: model?.quality,
+          longSide: clampLongSide(row.long_side),
+        }),
+      ),
+    );
 
-      insertImage({
-        id: imageId,
-        jobId,
-        slotIndex: slot.index,
-        prompt: slot.prompt,
-        style: slot.style,
-        requestedRatio: slot.requestedRatio,
-        generateRatio: slot.requestedRatio,
-        cropped: fitted.cropped,
-        fileRel: relative,
-        verdict: review.verdict,
-        verdictSource: "qa",
-        reason: redactSecrets(review.reason),
-        cullDefects: review.verdict === "reject" ? review.defects : [],
-      });
-      consecutiveErrors = 0;
-    } catch (error) {
-      consecutiveErrors += 1;
-      const message = clientError(error, "Generazione fallita");
-      insertImage({
-        id: imageId,
-        jobId,
-        slotIndex: slot.index,
-        prompt: slot.prompt,
-        style: slot.style,
-        requestedRatio: slot.requestedRatio,
-        generateRatio: slot.requestedRatio,
-        cropped: false,
-        fileRel: null,
-        verdict: "error",
-        verdictSource: "generation",
-        reason: message,
-      });
-      if (consecutiveErrors >= 3) {
-        updateJob(jobId, {
-          status: "failed",
-          error: message,
+    let batchErrors = 0;
+    let batchHadSuccess = false;
+    let won = false;
+    let lastError = "";
+    for (const attempt of attempts) {
+      if (attempt.error || !attempt.jpeg || !attempt.relative) {
+        batchErrors += 1;
+        lastError = attempt.error ?? "Generazione fallita";
+        insertImage({
+          id: attempt.id,
+          jobId,
+          slotIndex: slot.index,
+          prompt: slot.prompt,
+          style: slot.style,
+          requestedRatio: slot.requestedRatio,
+          generateRatio: slot.requestedRatio,
+          cropped: false,
+          fileRel: null,
+          verdict: "error",
+          verdictSource: "generation",
+          reason: lastError,
         });
-        return;
+        continue;
+      }
+
+      try {
+        const review = await reviewImage(attempt.jpeg, brief);
+        let verdict = review.verdict;
+        let reason = redactSecrets(review.reason);
+        let defects = review.verdict === "reject" ? review.defects : [];
+        if (verdict === "keep" && won) {
+          verdict = "reject";
+          reason = EXTRA_KEEP_REASON;
+          defects = [];
+        } else if (verdict === "keep") {
+          won = true;
+        }
+        insertImage({
+          id: attempt.id,
+          jobId,
+          slotIndex: slot.index,
+          prompt: slot.prompt,
+          style: slot.style,
+          requestedRatio: slot.requestedRatio,
+          generateRatio: slot.requestedRatio,
+          cropped: attempt.cropped,
+          fileRel: attempt.relative,
+          verdict,
+          verdictSource: "qa",
+          reason,
+          cullDefects: defects,
+        });
+        batchHadSuccess = true;
+      } catch (error) {
+        batchErrors += 1;
+        lastError = clientError(error, "Generazione fallita");
+        insertImage({
+          id: attempt.id,
+          jobId,
+          slotIndex: slot.index,
+          prompt: slot.prompt,
+          style: slot.style,
+          requestedRatio: slot.requestedRatio,
+          generateRatio: slot.requestedRatio,
+          cropped: attempt.cropped,
+          fileRel: attempt.relative,
+          verdict: "error",
+          verdictSource: "generation",
+          reason: lastError,
+        });
       }
     }
+
+    if (batchHadSuccess) consecutiveErrors = 0;
+    else consecutiveErrors += batchErrors;
+    if (consecutiveErrors >= 3) {
+      updateJob(jobId, {
+        status: "failed",
+        error: lastError || "Generazione fallita",
+      });
+      return;
+    }
   }
+}
+
+type ImageProvider = NonNullable<ReturnType<typeof providerForModel>>;
+
+async function generateAttempt(input: {
+  jobId: string;
+  provider: ImageProvider;
+  modelId: string;
+  prompt: string;
+  aspectRatio: string;
+  requestedRatio: string;
+  resolution: string | undefined;
+  quality: string | undefined;
+  longSide: number;
+}): Promise<{
+  id: string;
+  error: string | null;
+  relative: string | null;
+  jpeg: Buffer | null;
+  cropped: boolean;
+}> {
+  const imageId = crypto.randomUUID();
+  try {
+    const raw = await input.provider.generate({
+      modelId: input.modelId,
+      prompt: input.prompt,
+      aspectRatio: input.aspectRatio,
+      resolution: input.resolution,
+      quality: input.quality,
+    });
+    const fitted = await fitToRatio(raw, input.requestedRatio, input.longSide);
+    const relative = path.join("jobs", input.jobId, `${imageId}.jpg`);
+    const absolute = absoluteImagePath(relative);
+    fs.mkdirSync(path.dirname(absolute), { recursive: true });
+    fs.writeFileSync(absoluteImagePath(engineFileRel(relative)), await engineJpeg(raw));
+    fs.writeFileSync(absolute, fitted.jpeg);
+    return {
+      id: imageId,
+      error: null,
+      relative,
+      jpeg: fitted.jpeg,
+      cropped: fitted.cropped,
+    };
+  } catch (error) {
+    return {
+      id: imageId,
+      error: clientError(error, "Generazione fallita"),
+      relative: null,
+      jpeg: null,
+      cropped: false,
+    };
+  }
+}
+
+type UpscaleTask = {
+  imageId: string;
+  source: string;
+  meta: PhotoKeyworderMetadata;
+  agencyRel: string;
+  exportIndex: number;
+  serialRetry: boolean;
+};
+
+async function upscalePending(
+  jobId: string,
+  tasks: UpscaleTask[],
+  alreadyDone: number,
+): Promise<{ ok: number; failed: number; lastError: string }> {
+  let lanes = UPSCALE_LANES;
+  let done = alreadyDone;
+  const total = alreadyDone + tasks.length;
+  const queue = tasks.map((task) => ({ ...task }));
+  let ok = 0;
+  let failed = 0;
+  let lastError = "";
+  beginUpscale(jobId, done, total);
+  try {
+    while (queue.length > 0) {
+      const width = Math.min(lanes, UPSCALE_LANES, queue.length);
+      const batch = queue.splice(0, width);
+      const results = await Promise.all(
+        batch.map(async (task) => {
+          try {
+            await upscaleToAgency(task.source, absoluteImagePath(task.agencyRel), task.meta);
+            return { task, error: null as unknown };
+          } catch (error) {
+            return { task, error };
+          }
+        }),
+      );
+      let vulkan = false;
+      const retry: UpscaleTask[] = [];
+      for (const result of results) {
+        if (!result.error) {
+          try {
+            publishAgencyJpeg(
+              absoluteImagePath(result.task.agencyRel),
+              agencyExportName({ index: result.task.exportIndex, title: result.task.meta.title }),
+            );
+            saveImageAgency(result.task.imageId, result.task.agencyRel);
+            ok += 1;
+            done += 1;
+            beginUpscale(jobId, done, total);
+          } catch (error) {
+            failed += 1;
+            lastError = clientError(
+              error,
+              `Ingrandimento locale non riuscito. ${NOT_THE_AGENCY_FILE}`,
+            );
+          }
+          continue;
+        }
+        const message =
+          result.error instanceof UpscaleError
+            ? result.error.message
+            : clientError(result.error, `Ingrandimento locale non riuscito. ${NOT_THE_AGENCY_FILE}`);
+        if (message === VULKAN_MISSING) {
+          failed += 1;
+          lastError = message;
+          vulkan = true;
+          continue;
+        }
+        if (isGpuMemoryFailure(message) && !result.task.serialRetry && lanes > 1) {
+          lanes = nextUpscaleLanes(lanes, true);
+          retry.push({ ...result.task, serialRetry: true });
+          continue;
+        }
+        failed += 1;
+        lastError = message;
+      }
+      if (vulkan) {
+        failed += retry.length;
+        break;
+      }
+      if (retry.length > 0) queue.unshift(...retry);
+    }
+  } finally {
+    endUpscale(jobId);
+  }
+  return { ok, failed, lastError };
 }
 
 export async function keywordKeptImages(jobId: string): Promise<void> {
@@ -224,7 +433,11 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
     let lastError = "";
     let creditBlocked = false;
 
-    for (const image of images) {
+    const pending: UpscaleTask[] = [];
+    let alreadyAgency = 0;
+
+    for (let index = 0; index < images.length; index += 1) {
+      const image = images[index]!;
       const stored = getImageRow(image.id);
       if (!stored?.file_rel) {
         failed += 1;
@@ -287,32 +500,25 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
         fs.existsSync(absoluteImagePath(agencyRel));
       if (agencyReady) {
         ok += 1;
+        alreadyAgency += 1;
         continue;
       }
 
-      const finished = images.filter((item) => {
-        const stored = getImageRow(item.id);
-        return Boolean(stored?.agency_rel && fs.existsSync(absoluteImagePath(stored.agency_rel)));
-      }).length;
-      beginUpscale(jobId, finished, images.length);
-      try {
-        await upscaleToAgency(absolute, absoluteImagePath(agencyRel), meta);
-        publishAgencyJpeg(
-          absoluteImagePath(agencyRel),
-          agencyExportName({ index: ok, title: meta.title }),
-        );
-        saveImageAgency(image.id, agencyRel);
-        ok += 1;
-      } catch (error) {
-        failed += 1;
-        lastError =
-          error instanceof UpscaleError
-            ? error.message
-            : clientError(error, `Ingrandimento locale non riuscito. ${NOT_THE_AGENCY_FILE}`);
-        if (lastError === VULKAN_MISSING) break;
-      } finally {
-        endUpscale(jobId);
-      }
+      pending.push({
+        imageId: image.id,
+        source: absolute,
+        meta,
+        agencyRel,
+        exportIndex: index,
+        serialRetry: false,
+      });
+    }
+
+    if (pending.length > 0) {
+      const upscaled = await upscalePending(jobId, pending, alreadyAgency);
+      ok += upscaled.ok;
+      failed += upscaled.failed;
+      if (upscaled.lastError) lastError = upscaled.lastError;
     }
 
     if (images.length === 0) {

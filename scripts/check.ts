@@ -4,10 +4,11 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import { exiftool } from "exiftool-vendored";
 import { parseOrderLocally, constraintSentences } from "../src/lib/brief";
-import { buildPlan, localAxes } from "../src/lib/planner";
+import { FALLBACK_SUBJECTS, conceptFromKey, conceptOf, conceptsConflict } from "../src/lib/concepts";
+import { buildPlan, localAxes, promptForKeptCount } from "../src/lib/planner";
 import { engineFileRel, fitToRatio } from "../src/lib/crop";
 import { CULL_MODULES, cullChecklistPrompt } from "../src/lib/cull-checklist";
-import { CLEAR_KEEP_REASON, shownCullReason } from "../src/lib/cull-reason";
+import { CLEAR_KEEP_REASON, isParserMiss, shownCullReason } from "../src/lib/cull-reason";
 import { createJob, getImageRow, getJobRow, healParserMisses, insertImage, saveImageAgency, toJobView } from "../src/lib/db";
 import { imageProvider, imageProviders } from "../src/lib/providers";
 import {
@@ -19,7 +20,7 @@ import {
   modelMenuLabel,
   previewRatio,
 } from "../src/lib/models";
-import { openRouterAuthFailure, outputResolution } from "../src/lib/openrouter";
+import { imageRetryDelayMs, openRouterAuthFailure, outputResolution } from "../src/lib/openrouter";
 import { compoundKeywordsValue, photoKeyworderAuthFailure } from "../src/lib/photokeyworder";
 import { interpretReview, settleReview } from "../src/lib/qa";
 import { beginUpscale, currentUpscale, endUpscale } from "../src/lib/upscale-progress";
@@ -27,6 +28,13 @@ import { generationBlocker, keywordBlocker } from "../src/lib/preflight";
 import { redactSecrets } from "../src/lib/redact";
 import { saveSecrets, secretStatus } from "../src/lib/secrets";
 import { clampLongSide, explicitAspectRatio } from "../src/lib/ratios";
+import {
+  EXTRA_KEEP_REASON,
+  GENERATION_LANES,
+  UPSCALE_LANES,
+  generationWidth,
+  nextUpscaleLanes,
+} from "../src/lib/runner";
 import {
   agencyExportName,
   publishAgencyJpeg,
@@ -45,6 +53,7 @@ import {
   VULKAN_MISSING,
   describeUpscaleExit,
   findVulkanDll,
+  isGpuMemoryFailure,
   modelFolderName,
   upscaleArgs,
   windowsVulkanDirs,
@@ -255,6 +264,116 @@ const spreadPlan = buildPlan({
   variety: 1,
 });
 assert.ok(spreadPlan.some((slot) => !slot.prompt.includes(hero)));
+assert.equal(plan.some((slot) => /different camera distance/i.test(slot.prompt)), false);
+assert.equal(spreadPlan.some((slot) => /different camera distance/i.test(slot.prompt)), false);
+assert.equal(conceptsConflict(conceptOf(""), conceptOf(""), 1), true);
+for (let index = 1; index < spreadPlan.length; index += 1) {
+  const currentKey = spreadPlan[index]?.conceptKey ?? "";
+  assert.equal(currentKey.length > 0, true);
+  const current = conceptFromKey(currentKey);
+  for (const previous of spreadPlan.slice(0, index)) {
+    assert.equal(conceptsConflict(conceptFromKey(previous.conceptKey ?? ""), current, 1), false);
+  }
+}
+const pourConcept = conceptOf("milk poured into a cup of coffee");
+const sidePour = conceptOf("cream cascading into a latte from the left");
+const anotherCup = conceptOf("another cup of coffee");
+const breadConcept = conceptOf("a baker scoring a loaf of bread");
+assert.equal(conceptsConflict(pourConcept, sidePour, 1), true);
+assert.equal(conceptsConflict(pourConcept, anotherCup, 1), true);
+assert.equal(conceptsConflict(pourConcept, breadConcept, 1), false);
+assert.equal(conceptsConflict(pourConcept, sidePour, 0), false);
+assert.equal(FALLBACK_SUBJECTS.length >= 200, true);
+const pourPlan = buildPlan({
+  brief: {
+    themeIt: "colazione",
+    themeEn: "breakfast",
+    photoCount: 24,
+    illustrationCount: 0,
+    ratios: [{ ratio: "3:2", count: 24 }],
+    frames: false,
+    centralCopyspace: false,
+    noText: true,
+    notes: [],
+  },
+  modelId: "black-forest-labs/flux-3-image",
+  safetyCap: 24,
+  variety: 1,
+  axes: {
+    subjects: [
+      "milk poured into a cup of coffee",
+      "cream cascading into a latte from the left",
+      "another cup of coffee on a saucer",
+      "espresso poured into a glass demitasse",
+      "a stream of milk flowing into a mug",
+      "a baker scoring a loaf of bread",
+      "a cyclist beside a red bicycle",
+      "a violin on a wooden chair",
+    ],
+    settings: [
+      "a stone courtyard",
+      "a quiet library aisle",
+      "a hillside orchard",
+      "a harbor pier",
+      "a pottery workshop",
+      "a sunlit attic",
+    ],
+    framings: [
+      "wide environmental framing",
+      "medium framing",
+      "close detail framing",
+      "overhead framing",
+      "low-angle framing",
+      "off-center framing",
+    ],
+    lights: [
+      "soft morning light",
+      "warm afternoon light",
+      "cool overcast light",
+      "window light",
+      "blue hour",
+      "soft diffused studio light",
+    ],
+  },
+});
+assert.equal(pourPlan.length, 24);
+assert.equal(new Set(pourPlan.map((slot) => slot.prompt)).size, 24);
+assert.equal(
+  pourPlan.filter((slot) => /pour|cup|latte|coffee|milk|espresso|cascad/i.test(slot.prompt)).length,
+  1,
+);
+assert.equal(new Set(pourPlan.slice(0, 6).map((slot) => slot.framing)).size, 6);
+assert.equal(promptForKeptCount(pourPlan, 0)?.prompt, pourPlan[0]?.prompt);
+assert.equal(
+  /pour|cup|latte|coffee|milk|espresso|cascad/i.test(promptForKeptCount(pourPlan, 1)?.prompt ?? ""),
+  false,
+);
+const repeated = [
+  pourPlan[0]!,
+  { ...pourPlan[0]!, index: 1 },
+  { ...pourPlan[1]!, index: 2 },
+];
+assert.equal(promptForKeptCount(repeated, 0)?.index, 0);
+assert.equal(promptForKeptCount(repeated, 1)?.index, 2);
+assert.equal(isParserMiss(EXTRA_KEEP_REASON), false);
+assert.equal(GENERATION_LANES, 2);
+assert.equal(UPSCALE_LANES, 2);
+assert.equal(generationWidth(0, 10), 2);
+assert.equal(generationWidth(9, 10), 1);
+assert.equal(generationWidth(10, 10), 0);
+assert.equal(nextUpscaleLanes(2, false), 2);
+assert.equal(nextUpscaleLanes(3, false), 2);
+assert.equal(nextUpscaleLanes(2, true), 1);
+assert.equal(nextUpscaleLanes(1, true), 1);
+assert.equal(isGpuMemoryFailure("vkAllocateMemory failed: VK_ERROR_OUT_OF_DEVICE_MEMORY"), true);
+assert.equal(isGpuMemoryFailure("out of memory"), true);
+assert.equal(isGpuMemoryFailure(VULKAN_MISSING), false);
+assert.equal(isGpuMemoryFailure("missing vcomp140.dll"), false);
+assert.equal(imageRetryDelayMs(null, 0), 2000);
+assert.equal(imageRetryDelayMs(null, 1), 4000);
+assert.equal(imageRetryDelayMs(null, 2), 8000);
+assert.equal(imageRetryDelayMs("120", 0), 30000);
+assert.equal(imageRetryDelayMs("2", 0), 2000);
 assert.equal(getModel("recraft/recraft-v4.1-flash")?.usdPerImage, 0.007);
 assert.equal(getModel("black-forest-labs/flux-3-image-klein")?.usdPerImage, 0.009);
 assert.equal(generationTier(getModel("black-forest-labs/flux-3-image-klein")), "1K");

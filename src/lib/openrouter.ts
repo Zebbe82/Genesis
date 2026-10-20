@@ -114,6 +114,31 @@ export async function chatText(options: {
   return content;
 }
 
+const IMAGE_RATE_LIMIT_RETRIES = 4;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Wait after an image 429. Header wins when it parses; otherwise 2s, 4s, 8s, 16s, capped at 30s. */
+export function imageRetryDelayMs(
+  retryAfter: string | null,
+  attempt: number,
+  now = Date.now(),
+): number {
+  const cap = 30_000;
+  const floor = 1_000;
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return Math.min(cap, Math.max(floor, Math.round(seconds * 1000)));
+    }
+    const when = Date.parse(retryAfter);
+    if (Number.isFinite(when)) return Math.min(cap, Math.max(floor, when - now));
+  }
+  return Math.min(cap, 2_000 * 2 ** Math.max(0, attempt));
+}
+
 export async function generateImage(options: {
   modelId: string;
   prompt: string;
@@ -134,12 +159,20 @@ export async function generateImage(options: {
     body.quality = options.quality;
   }
 
-  const response = await fetch(`${API}/images`, {
-    method: "POST",
-    headers: headers(),
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(180_000),
-  });
+  let response: Response | null = null;
+  for (let attempt = 0; attempt <= IMAGE_RATE_LIMIT_RETRIES; attempt += 1) {
+    response = await fetch(`${API}/images`, {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(180_000),
+    });
+    if (response.status !== 429 || attempt === IMAGE_RATE_LIMIT_RETRIES) break;
+    const retryAfter = response.headers.get("retry-after");
+    await response.arrayBuffer().catch(() => null);
+    await sleep(imageRetryDelayMs(retryAfter, attempt));
+  }
+  if (!response) throw new Error("Generazione non riuscita");
 
   if (!response.ok) {
     const detail = redactSecrets(await response.text());

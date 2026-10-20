@@ -1,5 +1,13 @@
 import { apportion } from "./apportion";
 import { constraintSentences } from "./brief";
+import {
+  conceptFromKey,
+  conceptKey,
+  conceptOf,
+  conceptsConflict,
+  fallbackSubject,
+  type Concept,
+} from "./concepts";
 import { getModel, previewRatio } from "./models";
 import type { Brief, PlannedPrompt, Style } from "./types";
 
@@ -58,6 +66,8 @@ const DEFAULT_SETTINGS = [
   "a park or garden",
 ];
 
+const FALLBACK_SCAN = 4000;
+
 const ACCENTS = [
   "deep red accent",
   "forest green accent",
@@ -113,25 +123,6 @@ function spread(entries: { key: string; count: number }[]): string[] {
   return sequence;
 }
 
-function tokens(value: string): Set<string> {
-  return new Set(
-    value
-      .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, " ")
-      .split(/\s+/)
-      .filter((word) => word.length > 3),
-  );
-}
-
-function jaccard(left: Set<string>, right: Set<string>): number {
-  if (left.size === 0 || right.size === 0) return 0;
-  let intersection = 0;
-  for (const token of left) {
-    if (right.has(token)) intersection += 1;
-  }
-  return intersection / (left.size + right.size - intersection);
-}
-
 function pick<T>(items: readonly T[], index: number): T {
   return items[index % items.length]!;
 }
@@ -171,6 +162,78 @@ export function clampVariety(value: number): number {
 function narrowAxis(items: string[], variety: number): string[] {
   const count = Math.max(1, Math.round(1 + (items.length - 1) * variety));
   return items.slice(0, count);
+}
+
+function renderScene(
+  style: Style,
+  subject: string,
+  setting: string,
+  framing: string,
+  light: string,
+  accent: string,
+  treatment: string,
+  people: string,
+): string {
+  const lead =
+    style === "photo"
+      ? `Photorealistic ${treatment} of ${subject}, set in ${setting}.`
+      : `${treatment[0]?.toUpperCase()}${treatment.slice(1)} of ${subject}, set in ${setting}. Original microstock illustration, not a photograph.`;
+  return `${lead} ${framing}, ${light}. Color note: ${accent}. ${people}`;
+}
+
+function chooseSpread(pool: string[], used: Map<string, number>, variety: number): string {
+  if (pool.length === 0) return "";
+  if (variety >= 0.75) {
+    const unused = pool.find((item) => !used.has(item));
+    if (unused) return unused;
+  }
+  let best = pool[0]!;
+  let bestCount = used.get(best) ?? 0;
+  for (const item of pool) {
+    const count = used.get(item) ?? 0;
+    if (count < bestCount) {
+      best = item;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
+function peopleLine(index: number): string {
+  return index % 3 === 1
+    ? "Include one adult seen from the side or from behind, hands not featured."
+    : "No people in the frame.";
+}
+
+/** The prompt for this keep. Rejected tries stay on it. Near-duplicates are skipped only when variety is set. */
+export function promptForKeptCount(
+  plan: PlannedPrompt[],
+  keptCount: number,
+): PlannedPrompt | undefined {
+  if (!Number.isInteger(keptCount) || keptCount < 0) return undefined;
+  const variety = plan.find((slot) => typeof slot.variety === "number")?.variety ?? 0;
+  if (!(variety > 0)) return plan[keptCount];
+
+  const accepted: Concept[] = [];
+  const framingCounts = new Map<string, number>();
+  const framings = new Set(
+    plan.map((slot) => slot.framing).filter((item): item is string => Boolean(item)),
+  );
+  let ordinal = 0;
+
+  for (const slot of plan) {
+    const concept = slot.conceptKey ? conceptFromKey(slot.conceptKey) : conceptOf(slot.prompt);
+    if (accepted.some((previous) => conceptsConflict(previous, concept, variety))) continue;
+    if (variety >= 0.75 && slot.framing && framings.size > 1) {
+      const unused = [...framings].some((item) => (framingCounts.get(item) ?? 0) === 0);
+      if ((framingCounts.get(slot.framing) ?? 0) > 0 && unused) continue;
+    }
+    if (ordinal === keptCount) return slot;
+    accepted.push(concept);
+    if (slot.framing) framingCounts.set(slot.framing, (framingCounts.get(slot.framing) ?? 0) + 1);
+    ordinal += 1;
+  }
+  return undefined;
 }
 
 export function buildPlan(options: {
@@ -222,34 +285,88 @@ export function buildPlan(options: {
     })),
   );
 
-  const accepted: Set<string>[] = [];
   const plan: PlannedPrompt[] = [];
+
+  if (variety <= 0) {
+    for (let index = 0; index < options.safetyCap; index += 1) {
+      const style = styles[index] ?? "photo";
+      const requestedRatio = ratios[index] ?? brief.ratios[0]?.ratio ?? "3:2";
+      const choice = previewRatio(options.modelId, requestedRatio);
+      const variable = variableText(brief, safeAxes, style, index, 0);
+      const constraints = constraintSentences(brief, choice.crop, choice.requested);
+      const subject = safeAxes.subjects[0] ?? brief.themeEn;
+      plan.push({
+        index,
+        style,
+        requestedRatio: choice.requested,
+        generateRatio: choice.generated,
+        crop: choice.crop,
+        far: choice.far,
+        prompt: `${variable} ${constraints}`,
+        conceptKey: conceptKey(conceptOf(subject, [brief.themeEn])),
+        variety,
+        framing: safeAxes.framings[0],
+      });
+    }
+    return plan;
+  }
+
+  const accepted: Concept[] = [];
+  const usedPrompts = new Set<string>();
+  const framingUse = new Map<string, number>();
+  const settingUse = new Map<string, number>();
+  let fallbackCursor = 0;
 
   for (let index = 0; index < options.safetyCap; index += 1) {
     const style = styles[index] ?? "photo";
     const requestedRatio = ratios[index] ?? brief.ratios[0]?.ratio ?? "3:2";
     const choice = previewRatio(options.modelId, requestedRatio);
-    let salt = 0;
-    let variable = variableText(brief, safeAxes, style, index, salt);
-    let bag = tokens(variable);
+    const framing = chooseSpread(safeAxes.framings, framingUse, variety);
+    const setting = chooseSpread(safeAxes.settings, settingUse, variety);
+    const light = pick(safeAxes.lights, index);
+    const accent = pick(ACCENTS, index);
+    const treatments = style === "photo" ? PHOTO_TREATMENTS : ILLUSTRATION_TREATMENTS;
+    const treatment = pick(treatments, index);
+    const people = peopleLine(index);
 
-    const overlap = variety <= 0 ? 1 : 0.92 - variety * 0.2;
-    while (
-      variety > 0 &&
-      salt < 8 &&
-      accepted.some((previous) => jaccard(previous, bag) > overlap)
-    ) {
-      salt += 1;
-      variable = variableText(brief, safeAxes, style, index, salt);
-      bag = tokens(variable);
+    let subject = "";
+    let concept: Concept | null = null;
+    for (const candidate of safeAxes.subjects) {
+      const next = conceptOf(candidate, [brief.themeEn]);
+      if (accepted.some((previous) => conceptsConflict(previous, next, variety))) continue;
+      subject = candidate;
+      concept = next;
+      break;
+    }
+    if (!concept) {
+      while (fallbackCursor < FALLBACK_SCAN) {
+        const candidate = fallbackSubject(fallbackCursor);
+        fallbackCursor += 1;
+        if (!candidate) break;
+        const next = conceptOf(candidate, [brief.themeEn]);
+        if (accepted.some((previous) => conceptsConflict(previous, next, variety))) continue;
+        subject = candidate;
+        concept = next;
+        break;
+      }
     }
 
-    if (variety > 0 && accepted.some((previous) => jaccard(previous, bag) > overlap)) {
-      variable += ` Distinct slot ${index + 1}, different camera distance and time of day.`;
-      bag = tokens(variable);
+    let duplicate = false;
+    if (!concept) {
+      duplicate = true;
+      subject = `a lantern reference plate ${index + 1}`;
+      concept = accepted[0] ?? conceptOf(subject, [brief.themeEn]);
     }
 
-    accepted.push(bag);
+    let variable = renderScene(style, subject, setting, framing, light, accent, treatment, people);
+    if (duplicate || usedPrompts.has(variable)) {
+      variable = `${variable} Reference plate ${index + 1}.`;
+    }
+    usedPrompts.add(variable);
+    if (!duplicate) accepted.push(concept);
+    if (framing) framingUse.set(framing, (framingUse.get(framing) ?? 0) + 1);
+    if (setting) settingUse.set(setting, (settingUse.get(setting) ?? 0) + 1);
+
     const constraints = constraintSentences(brief, choice.crop, choice.requested);
     plan.push({
       index,
@@ -259,6 +376,9 @@ export function buildPlan(options: {
       crop: choice.crop,
       far: choice.far,
       prompt: `${variable} ${constraints}`,
+      conceptKey: conceptKey(concept),
+      variety,
+      framing,
     });
   }
 

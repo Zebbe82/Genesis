@@ -72,6 +72,14 @@ export function isVulkanFailure(code: number | null, stderr: string): boolean {
   return unsigned === DLL_NOT_FOUND;
 }
 
+/** True when the GPU rejected the upscale for memory. Vulkan and the runtime DLL are not this. */
+export function isGpuMemoryFailure(message: string): boolean {
+  if (/vulkan-1\.dll|vcomp140/i.test(message)) return false;
+  return /out of memory|outofmemory|vk_error_out_of_device_memory|failed to allocate|not enough (gpu |video |device )?memory|cuda.*memory|vram/i.test(
+    message,
+  );
+}
+
 export function describeUpscaleExit(code: number | null, stderr: string): string | null {
   if (code === 0) return null;
   if (isVulkanFailure(code, stderr)) return VULKAN_MISSING;

@@ -25,6 +25,12 @@ export type PlannedPrompt = {
   crop: boolean;
   far: boolean;
   prompt: string;
+  /** Stable concept identity. Absent on plans made before 0.1.11. */
+  conceptKey?: string;
+  /** Slider value used to build this plan. Absent means do not skip near-duplicates. */
+  variety?: number;
+  /** Composition label, separate from the concept. */
+  framing?: string;
 };
 
 export type JobStatus = "running" | "done" | "failed";

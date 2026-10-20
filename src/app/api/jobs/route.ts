@@ -44,7 +44,9 @@ async function axesFor(brief: Brief): Promise<Axes | undefined> {
     const text = await chatText({
       system: `Return JSON only with diverse English microstock coverage axes:
 {"subjects":["12 concrete different subjects"],"settings":["8 settings"],"framings":["6 framings"],"lights":["6 lighting descriptions"]}
-Stay on the theme. Do not ask for text in the image. Avoid hand close-ups. When a subject includes a person, they are small, turned away, or partly out of frame.`,
+A concept is the action plus the main object. Camera angle, lighting, and rewording are not a new concept.
+"Milk poured into coffee", "cream cascading into a latte from the side", and "another cup of coffee" are one concept: return at most one subject from that family.
+Each subject must be a different concept and a different composition. Stay on the theme. Do not ask for text in the image. Avoid hand close-ups. When a subject includes a person, they are small, turned away, or partly out of frame.`,
       temperature: 0.7,
       user: `Theme: ${brief.themeEn}. Italian order theme: ${brief.themeIt}. Frames: ${brief.frames}. Empty center: ${brief.centralCopyspace}.`,
       timeoutMs: 45_000,
