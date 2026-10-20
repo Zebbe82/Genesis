@@ -19,20 +19,21 @@ export function SecretsPanel({ onSaved }: { onSaved: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [open, setOpen] = useState(true);
+  const fields = SECRET_FIELDS.filter((field) => field.id === "openrouter");
 
   useEffect(() => {
     void fetch("/api/secrets", { cache: "no-store" })
       .then((response) => response.json())
       .then((payload: Saved) => {
         setSaved(payload);
-        if (SECRET_FIELDS.every((field) => payload[field.id])) setOpen(false);
+        if (payload.openrouter) setOpen(false);
       })
       .catch(() => setSaved(null));
   }, []);
 
   async function save() {
     const body: Partial<Record<SecretFieldId, string>> = {};
-    for (const field of SECRET_FIELDS) {
+    for (const field of fields) {
       const value = values[field.id].trim();
       if (value) body[field.id] = value;
     }
@@ -65,7 +66,7 @@ export function SecretsPanel({ onSaved }: { onSaved: () => void }) {
     }
   }
 
-  const missing = saved ? SECRET_FIELDS.filter((field) => !saved[field.id]) : SECRET_FIELDS;
+  const missing = saved ? fields.filter((field) => !saved[field.id]) : fields;
 
   const ready = saved != null && missing.length === 0;
 
@@ -80,15 +81,14 @@ export function SecretsPanel({ onSaved }: { onSaved: () => void }) {
           onToggle={(event) => setOpen((event.currentTarget as HTMLDetailsElement).open)}
         >
           <summary className="cursor-pointer text-sm">
-            {ready ? "Salvate su questo computer" : "OpenRouter e PhotoKeyworder"}
+            {ready ? "Salvata su questo computer" : "Chiave OpenRouter"}
           </summary>
           <div className="mt-4 flex flex-col gap-4">
         <p className="text-sm leading-6 text-muted-foreground">
-          OpenRouter paga generazione e cernita. PhotoKeyworder è obbligatorio.
-          Le chiavi restano nel profilo utente di questo computer.
+          OpenRouter paga generazione e cernita. La chiave resta nel profilo utente di questo computer.
         </p>
-        {saved == null ? <p className="text-sm">Controllo le chiavi salvate…</p> : null}
-        {SECRET_FIELDS.map((field) => (
+        {saved == null ? <p className="text-sm">Controllo la chiave salvata…</p> : null}
+        {fields.map((field) => (
           <div key={field.id} className="flex flex-col gap-2">
             <Label htmlFor={`secret-${field.id}`}>{field.label}</Label>
             <p className="text-sm text-muted-foreground">{field.hint}</p>

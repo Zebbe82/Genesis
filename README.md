@@ -4,10 +4,10 @@ Desktop app for unattended microstock batches. The app runs on the user's comput
 
 The interface is Italian. Titles, descriptions, keywords, and generation prompts are English.
 
-On first launch the user pastes two keys. They are saved in the OS user-data folder (`secrets.json`, mode 0600) and are not shown again. They are not compiled into the app.
+Genesis is for PhotoKeyworder users. On launch, if no PhotoKeyworder API key is saved, the app shows a login screen and does not open the batch form. The key is checked with an empty `POST` to PhotoKeyworder (a missing image means the key is valid; 401 or 403 means it is not). A verified key is saved in the OS user-data folder (`secrets.json`, mode 0600) and is not shown again. Later launches open directly. The header badge “Account PhotoKeyworder attivo” can log out or switch keys. The OpenRouter key is entered on the main form. Neither key is compiled into the app.
 
-1. OpenRouter key. It pays for image generation and for culling.
-2. PhotoKeyworder token. Keywording is mandatory. A batch will not start without it.
+1. PhotoKeyworder token. Keywording is mandatory. A batch will not start without it.
+2. OpenRouter key. It pays for image generation and for culling.
 
 On first use the user picks one output folder. Genesis remembers that folder, and the keyword style, in `settings.json` next to the database. Finished agency JPEGs are written there after keywording and the local 4x upscale. The small JPEG stays the preview.
 
@@ -30,17 +30,22 @@ Image generation goes through `src/lib/providers`. OpenRouter is the only provid
 
 The aspect ratio sent to OpenRouter is the nearest ratio that model accepts, never `auto`. If that is not the ratio the user chose, Genesis center-crops and resizes to the chosen ratio. The long side is chosen in the form, from 1200 to 1500 pixels, and is never a 2K request.
 
-Culling prefers `x-ai/grok-4-fast` with reasoning disabled, and falls back to `google/gemini-2.5-flash`. The preview is resized to a long edge of about 1024 pixels. Parsing and prompt planning use `google/gemini-2.5-flash`.
+The form can run 1, 2, or 4 generations at once (default 2). Each slot uses a different prompt. A prompt that culling rejects twice is abandoned. Near the target, new generations are capped to the number of kept images still needed. Upscale stays at two concurrent 4x Nomos8k processes.
+
+Culling prefers `qwen/qwen3-vl-235b-a22b-instruct` (about 0.0005 USD per check), then `anthropic/claude-haiku-5.5`, `google/gemini-3.1-flash-lite`, and `google/gemini-2.5-flash-lite`. The preview is resized to a long edge of about 1024 pixels. Parsing and prompt planning use `google/gemini-2.5-flash`. A saved model id that is no longer in the list falls back to FLUX 3 Klein.
 
 | Role | Name | Id | Price shown |
 | --- | --- | --- | --- |
-| Photoreal stock | FLUX 3 | `black-forest-labs/flux-3-image` | 0.07 USD at 1.5K (the tier Genesis sends; the 2K list price is 0.10) |
-| Illustration | Recraft V4.1 Pro | `recraft/recraft-v4.1-pro` | 0.21 USD flat |
-| Frames and copyspace | GPT Image 2.5 | `openai/gpt-image-2.5-sunburst` | about 0.16 USD, token estimate |
-| Illustration | Recraft V4.1 Flash | `recraft/recraft-v4.1-flash` | 0.007 USD flat |
-| Photoreal stock | FLUX 3 Klein | `black-forest-labs/flux-3-image-klein` | 0.009 USD flat at 1K |
-| Photoreal stock | Seedream 5 Flash | `bytedance-seed/seedream-5-0-flash` | 0.018 USD flat at 1K |
-| Photoreal stock | Nano Banana | `google/gemini-3.1-flash-image` | about 0.067 USD at 1K, from Google's 1120 output tokens at 60 USD per million |
+| Photoreal stock | FLUX 3 Klein | `black-forest-labs/flux-3-image-klein` | about 0.008 USD at 1K (default) |
+| Illustration | Recraft V4.1 Flash | `recraft/recraft-v4.1-flash` | about 0.007 USD |
+| Photoreal stock | GPT-5 Image Mini | `openai/gpt-5-image-mini` | about 0.012 USD |
+| Photoreal stock | FLUX.2 Klein 4B | `black-forest-labs/flux.2-klein-4b` | about 0.014 USD |
+| Photoreal stock | Krea 2 Medium Turbo | `krea/krea-2-medium-turbo` | about 0.015 USD |
+| Photoreal stock | Seedream 5.0 Flash | `bytedance-seed/seedream-5-0-flash` | about 0.018 USD at 1K |
+| Photoreal stock | Qwen Image 2.1 Turbo | `qwen/qwen-image-2.1-turbo` | about 0.018 USD |
+| Photoreal stock | Nano Banana | `google/gemini-2.5-flash-image` | about 0.039 USD |
+
+When OpenRouter returns HTTP 402 or an insufficient-credits error, the batch stops with “Credito OpenRouter esaurito. Ricarica il tuo account su openrouter.ai/settings/credits per continuare.” PhotoKeyworder credit exhaustion stops keywording with “Credito PhotoKeyworder esaurito. Ricarica il tuo account su photokeyworder.ai.”
 
 PhotoKeyworder is `POST https://api.photokeyworder.ai/v1/images/` (https://api.photokeyworder.ai/docs/). Defaults: short title, medium description, brands avoided. The documented field `compound_keywords` is `0` for single words (the Genesis default) or `1` for compound keywords. Metadata is written into the JPEG as IPTC/XMP.
 

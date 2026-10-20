@@ -56,6 +56,25 @@ export function secretStatus(): SecretStatus {
   return status;
 }
 
+export function clearSecret(id: SecretFieldId): SecretStatus {
+  const next: StoredSecrets = { ...readStored() };
+  delete next[id];
+  const file = secretsPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(next), { mode: 0o600 });
+  try {
+    fs.chmodSync(file, 0o600);
+  } catch {
+    // Windows does not honor POSIX modes.
+  }
+  const cleared = SECRET_FIELDS.find((item) => item.id === id);
+  if (cleared) delete process.env[cleared.env];
+  applyEnv(next);
+  const status = {} as SecretStatus;
+  for (const field of SECRET_FIELDS) status[field.id] = Boolean(next[field.id]);
+  return status;
+}
+
 export function saveSecrets(input: Partial<Record<SecretFieldId, unknown>>): SecretStatus {
   const next: StoredSecrets = { ...readStored() };
   for (const field of SECRET_FIELDS) {

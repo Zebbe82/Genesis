@@ -12,6 +12,10 @@ import { CLEAR_KEEP_REASON, shownCullReason } from "../src/lib/cull-reason";
 import { createJob, getImageRow, getJobRow, healParserMisses, insertImage, saveImageAgency, toJobView } from "../src/lib/db";
 import { imageProvider, imageProviders } from "../src/lib/providers";
 import {
+  CULL_MODEL_FALLBACKS,
+  CULL_MODEL_PREFERRED,
+  CULL_USD_PER_CHECK,
+  DEFAULT_MODEL_ID,
   MODELS,
   estimateCost,
   formatUsd,
@@ -19,21 +23,34 @@ import {
   getModel,
   modelMenuLabel,
   previewRatio,
+  resolveModelId,
 } from "../src/lib/models";
-import { imageRetryDelayMs, openRouterAuthFailure, outputResolution } from "../src/lib/openrouter";
-import { compoundKeywordsValue, photoKeyworderAuthFailure } from "../src/lib/photokeyworder";
+import {
+  OPENROUTER_CREDIT_MESSAGE,
+  imageRetryDelayMs,
+  openRouterAuthFailure,
+  openRouterCreditMessage,
+  outputResolution,
+} from "../src/lib/openrouter";
+import {
+  PHOTOKEYWORDER_CREDIT_MESSAGE,
+  PHOTOKEYWORDER_INVALID_KEY,
+  compoundKeywordsValue,
+  photoKeyworderAuthFailure,
+} from "../src/lib/photokeyworder";
 import { interpretReview, settleReview } from "../src/lib/qa";
 import { beginUpscale, currentUpscale, endUpscale } from "../src/lib/upscale-progress";
 import { generationBlocker, keywordBlocker } from "../src/lib/preflight";
 import { redactSecrets } from "../src/lib/redact";
-import { saveSecrets, secretStatus } from "../src/lib/secrets";
+import { clearSecret, saveSecrets, secretStatus } from "../src/lib/secrets";
 import { clampLongSide, explicitAspectRatio } from "../src/lib/ratios";
 import {
-  GENERATION_LANES,
+  PROMPT_REJECT_LIMIT,
   UPSCALE_LANES,
   conceptCursor,
   generationWidth,
   nextUpscaleLanes,
+  selectGenerationSlots,
 } from "../src/lib/runner";
 import {
   agencyExportName,
@@ -96,19 +113,19 @@ assert.equal(rockets.illustrationCount, 12);
 assert.deepEqual(rockets.ratios, [{ ratio: "16:9", count: 12 }]);
 assert.match(rockets.themeEn.toLowerCase(), /rocket/);
 
-const wide = previewRatio("openai/gpt-image-2.5-sunburst", "32:9");
+const wide = previewRatio("openai/gpt-5-image-mini", "32:9");
 assert.equal(wide.generated, "21:9");
 assert.equal(wide.far, true);
 assert.equal(wide.crop, true);
-const fiveTwo = previewRatio("black-forest-labs/flux-3-image", "5:2");
+const fiveTwo = previewRatio("black-forest-labs/flux-3-image-klein", "5:2");
 assert.equal(fiveTwo.generated, "21:9");
 assert.equal(fiveTwo.far, false);
-const square = previewRatio("recraft/recraft-v4.1-pro", "1:1");
+const square = previewRatio("recraft/recraft-v4.1-flash", "1:1");
 assert.equal(square.crop, false);
 
 const plan = buildPlan({
   brief: christmas,
-  modelId: "black-forest-labs/flux-3-image",
+  modelId: "black-forest-labs/flux-3-image-klein",
   safetyCap: 24,
 });
 assert.equal(plan.length, 24);
@@ -212,8 +229,9 @@ endUpscale("upscale-bar");
 assert.equal(currentUpscale("upscale-bar"), null);
 assert.equal(/verdetto incompleto|cernita non riuscita/i.test(CLEAR_KEEP_REASON), false);
 
-assert.equal(generationTier(getModel("black-forest-labs/flux-3-image")), "1.5K");
-assert.notEqual(generationTier(getModel("black-forest-labs/flux-3-image")), "2K");
+assert.equal(generationTier(getModel(DEFAULT_MODEL_ID)), "1K");
+assert.equal(resolveModelId("black-forest-labs/flux-3-image"), DEFAULT_MODEL_ID);
+assert.equal(resolveModelId(DEFAULT_MODEL_ID), DEFAULT_MODEL_ID);
 assert.equal(compoundKeywordsValue(false), "0");
 assert.equal(compoundKeywordsValue(true), "1");
 assert.equal(themeChoices().at(-1)?.it, "Personalizzato");
@@ -251,7 +269,7 @@ const similarBrief = {
 };
 for (const slot of buildPlan({
   brief: similarBrief,
-  modelId: "black-forest-labs/flux-3-image",
+  modelId: "black-forest-labs/flux-3-image-klein",
   safetyCap: 4,
   variety: 0,
 })) {
@@ -259,7 +277,7 @@ for (const slot of buildPlan({
 }
 const spreadPlan = buildPlan({
   brief: { ...similarBrief, photoCount: 8, ratios: [{ ratio: "3:2", count: 8 }] },
-  modelId: "black-forest-labs/flux-3-image",
+  modelId: "black-forest-labs/flux-3-image-klein",
   safetyCap: 8,
   variety: 1,
 });
@@ -296,7 +314,7 @@ const pourPlan = buildPlan({
     noText: true,
     notes: [],
   },
-  modelId: "black-forest-labs/flux-3-image",
+  modelId: "black-forest-labs/flux-3-image-klein",
   safetyCap: 24,
   variety: 1,
   axes: {
@@ -359,11 +377,33 @@ assert.equal(conceptCursor([]), 0);
 assert.equal(conceptCursor([0, 0]), 1);
 assert.equal(conceptCursor([0]), 1);
 assert.equal(conceptCursor([0, 4]), 2);
-assert.equal(GENERATION_LANES, 2);
+assert.equal(PROMPT_REJECT_LIMIT, 2);
 assert.equal(UPSCALE_LANES, 2);
-assert.equal(generationWidth(0, 10), 2);
-assert.equal(generationWidth(9, 10), 1);
-assert.equal(generationWidth(10, 10), 0);
+assert.equal(generationWidth({ lanes: 2, attemptCount: 0, safetyCap: 10, remainingNeeded: 8 }), 2);
+assert.equal(generationWidth({ lanes: 4, attemptCount: 0, safetyCap: 10, remainingNeeded: 2 }), 2);
+assert.equal(generationWidth({ lanes: 4, attemptCount: 0, safetyCap: 10, remainingNeeded: 1 }), 1);
+assert.equal(generationWidth({ lanes: 4, attemptCount: 9, safetyCap: 10, remainingNeeded: 5 }), 1);
+assert.equal(generationWidth({ lanes: 2, attemptCount: 10, safetyCap: 10, remainingNeeded: 4 }), 0);
+const parallel = selectGenerationSlots({ plan: pourPlan, images: [], width: 4 });
+assert.equal(parallel.length, 4);
+assert.equal(new Set(parallel.map((slot) => slot.index)).size, 4);
+assert.equal(new Set(parallel.map((slot) => slot.conceptKey)).size, 4);
+const firstSlot = parallel[0]!;
+const retryOnce = selectGenerationSlots({
+  plan: pourPlan,
+  images: [{ slotIndex: firstSlot.index, verdict: "reject" }],
+  width: 2,
+});
+assert.equal(retryOnce[0]?.index, firstSlot.index);
+const abandoned = selectGenerationSlots({
+  plan: pourPlan,
+  images: [
+    { slotIndex: firstSlot.index, verdict: "reject" },
+    { slotIndex: firstSlot.index, verdict: "reject" },
+  ],
+  width: 2,
+});
+assert.equal(abandoned.some((slot) => slot.index === firstSlot.index), false);
 assert.equal(nextUpscaleLanes(2, false), 2);
 assert.equal(nextUpscaleLanes(3, false), 2);
 assert.equal(nextUpscaleLanes(2, true), 1);
@@ -378,42 +418,54 @@ assert.equal(imageRetryDelayMs(null, 2), 8000);
 assert.equal(imageRetryDelayMs("120", 0), 30000);
 assert.equal(imageRetryDelayMs("2", 0), 2000);
 assert.equal(getModel("recraft/recraft-v4.1-flash")?.usdPerImage, 0.007);
-assert.equal(getModel("black-forest-labs/flux-3-image-klein")?.usdPerImage, 0.009);
+assert.equal(getModel("black-forest-labs/flux-3-image-klein")?.usdPerImage, 0.008);
 assert.equal(generationTier(getModel("black-forest-labs/flux-3-image-klein")), "1K");
+assert.equal(getModel("openai/gpt-5-image-mini")?.usdPerImage, 0.012);
+assert.equal(getModel("black-forest-labs/flux.2-klein-4b")?.usdPerImage, 0.014);
+assert.equal(getModel("krea/krea-2-medium-turbo")?.usdPerImage, 0.015);
 assert.equal(getModel("bytedance-seed/seedream-5-0-flash")?.usdPerImage, 0.018);
 assert.equal(generationTier(getModel("bytedance-seed/seedream-5-0-flash")), "1K");
-assert.equal(getModel("google/gemini-3.1-flash-image")?.name, "Nano Banana");
-assert.equal(getModel("google/gemini-3.1-flash-image")?.usdPerImage, 0.067);
-assert.equal(getModel("google/gemini-3.1-flash-image")?.priceIsEstimate, true);
-assert.equal(generationTier(getModel("google/gemini-3.1-flash-image")), "1K");
-assert.equal(getModel("black-forest-labs/flux-3-image")?.usdPerImage, 0.07);
-assert.equal(getModel("recraft/recraft-v4.1-pro")?.usdPerImage, 0.21);
-assert.equal(getModel("openai/gpt-image-2.5-sunburst")?.usdPerImage, 0.16);
-assert.equal(getModel("openai/gpt-image-2.5-sunburst")?.priceIsEstimate, true);
-assert.equal(MODELS.length, 7);
+assert.equal(getModel("qwen/qwen-image-2.1-turbo")?.usdPerImage, 0.018);
+assert.equal(getModel("google/gemini-2.5-flash-image")?.name, "Nano Banana");
+assert.equal(getModel("google/gemini-2.5-flash-image")?.usdPerImage, 0.039);
+assert.equal(getModel("google/gemini-2.5-flash-image")?.priceIsEstimate, true);
+assert.equal(CULL_MODEL_PREFERRED, "qwen/qwen3-vl-235b-a22b-instruct");
+assert.equal(CULL_MODEL_FALLBACKS[0], "anthropic/claude-haiku-5.5");
+assert.equal(CULL_MODEL_FALLBACKS.includes("google/gemini-3.1-flash-lite"), true);
+assert.equal(CULL_USD_PER_CHECK, 0.0005);
+assert.equal(MODELS.length, 8);
+assert.equal(MODELS[0]?.id, DEFAULT_MODEL_ID);
 for (const model of MODELS) {
   assert.equal(model.aspectRatios.includes("auto"), false);
   assert.notEqual(generationTier(model), "2K");
   assert.notEqual(generationTier(model), "4K");
 }
 assert.equal(formatUsd(0.007), "0,007 $");
-assert.equal(formatUsd(0.07), "0,07 $");
-assert.equal(formatUsd(0.067), "0,067 $");
-assert.equal(modelMenuLabel(getModel("black-forest-labs/flux-3-image")!), "FLUX 3 · 0,07 $");
+assert.equal(formatUsd(0.008), "0,008 $");
+assert.equal(formatUsd(0.039), "0,039 $");
 assert.equal(
-  modelMenuLabel(getModel("google/gemini-3.1-flash-image")!),
-  "Nano Banana · circa 0,067 $",
+  modelMenuLabel(getModel("black-forest-labs/flux-3-image-klein")!),
+  "FLUX 3 Klein · circa 0,008 $",
 );
-const fluxCost = estimateCost("black-forest-labs/flux-3-image", 25);
-assert.equal(fluxCost.perImage, 0.07);
-assert.equal(fluxCost.usd, 25 * 3 * 0.07);
-assert.equal(estimateCost("google/gemini-3.1-flash-image", 10).perImage, 0.067);
+assert.equal(
+  modelMenuLabel(getModel("google/gemini-2.5-flash-image")!),
+  "Nano Banana · circa 0,039 $",
+);
+const fluxCost = estimateCost(DEFAULT_MODEL_ID, 25);
+assert.equal(fluxCost.perImage, 0.008);
+assert.equal(fluxCost.usd, 25 * 3 * 0.008);
+assert.equal(fluxCost.cullPerCheck, 0.0005);
+assert.equal(estimateCost("google/gemini-2.5-flash-image", 10).perImage, 0.039);
 assert.equal(outputResolution("1.5K"), "1.5K");
 assert.throws(() => outputResolution("2K"));
 assert.throws(() => outputResolution("4K"));
 assert.match(openRouterAuthFailure(401, "User not found.") ?? "", /rifiutato la chiave/);
 assert.equal(openRouterAuthFailure(200, ""), null);
-assert.match(photoKeyworderAuthFailure(401, "Invalid API key.") ?? "", /rifiutato il token/);
+assert.equal(photoKeyworderAuthFailure(401, "Invalid API key."), PHOTOKEYWORDER_INVALID_KEY);
+assert.equal(openRouterCreditMessage(402, "{\"error\":\"Insufficient credits\"}"), OPENROUTER_CREDIT_MESSAGE);
+assert.equal(openRouterCreditMessage(400, "openrouter_credits"), OPENROUTER_CREDIT_MESSAGE);
+assert.equal(/402|insufficient credits|\{/i.test(OPENROUTER_CREDIT_MESSAGE), false);
+assert.equal(PHOTOKEYWORDER_CREDIT_MESSAGE.includes("photokeyworder.ai"), true);
 assert.equal(photoKeyworderAuthFailure(400, "Either url or data is required."), null);
 assert.throws(() => explicitAspectRatio("Auto"));
 assert.throws(() => explicitAspectRatio(""));
@@ -488,7 +540,7 @@ async function main() {
   assert.equal(imageProviders().length, 1);
   assert.equal(imageProviders()[0]?.id, "openrouter");
   assert.equal(imageProviders()[0]?.secretField, "openrouter");
-  assert.equal(imageProviders()[0]?.models.length, 7);
+  assert.equal(imageProviders()[0]?.models.length, 8);
   assert.deepEqual(readLocalSettings(), { outputFolder: null, compoundKeywords: false });
   const exportDir = fs.mkdtempSync(path.join(os.tmpdir(), "lotto-export-"));
   const savedSettings = updateLocalSettings({ outputFolder: exportDir, compoundKeywords: false });
@@ -521,7 +573,7 @@ async function main() {
   assert.throws(() => publishAgencyJpeg(sourceJpeg, "001.jpg"), /non è il file per l'agenzia/);
   await assert.rejects(() =>
     imageProvider().generate({
-      modelId: "black-forest-labs/flux-3-image",
+      modelId: "black-forest-labs/flux-3-image-klein",
       prompt: "a quiet market stall",
       aspectRatio: "auto",
     }),
@@ -533,6 +585,12 @@ async function main() {
   });
   assert.equal(status.openrouter, true);
   assert.equal(status.photokeyworder, true);
+  const loggedOut = clearSecret("photokeyworder");
+  assert.equal(loggedOut.photokeyworder, false);
+  assert.equal(loggedOut.openrouter, true);
+  assert.equal(process.env.PHOTOKEYWORDER_API_TOKEN, undefined);
+  assert.equal(process.env.OPENROUTER_API_KEY, "sk-or-test-secret");
+  saveSecrets({ photokeyworder: "pk-test-secret" });
   assert.equal(secretStatus().openrouter, true);
   assert.equal(process.env.OPENROUTER_API_KEY, "sk-or-test-secret");
   const redacted = redactSecrets("failed sk-or-test-secret and pk-test-secret");
@@ -543,7 +601,7 @@ async function main() {
   delete process.env.OPENROUTER_API_KEY;
   delete process.env.PHOTOKEYWORDER_API_TOKEN;
   assert.equal(
-    generationBlocker("black-forest-labs/flux-3-image"),
+    generationBlocker(DEFAULT_MODEL_ID),
     "Manca la chiave OpenRouter. Serve per generare le immagini.",
   );
   assert.equal(
@@ -557,7 +615,7 @@ async function main() {
     orderText: "100 immagini di Natale",
     targetCount: 100,
     brief: christmas,
-    modelId: "black-forest-labs/flux-3-image",
+    modelId: "black-forest-labs/flux-3-image-klein",
     autoKeyword: true,
     safetyCap: 3,
     simulation: false,
@@ -565,6 +623,36 @@ async function main() {
     longSide: 1400,
   });
   assert.equal(getJobRow(jobId)?.long_side, 1400);
+  assert.equal(getJobRow(jobId)?.generation_lanes, 2);
+  createJob({
+    id: "job-lanes",
+    orderText: "quattro slot",
+    targetCount: 4,
+    brief: christmas,
+    modelId: DEFAULT_MODEL_ID,
+    autoKeyword: true,
+    safetyCap: 12,
+    simulation: false,
+    plan: plan.slice(0, 4),
+    longSide: 1500,
+    generationLanes: 4,
+  });
+  assert.equal(getJobRow("job-lanes")?.generation_lanes, 4);
+  createJob({
+    id: "job-lanes-odd",
+    orderText: "tre slot",
+    targetCount: 4,
+    brief: christmas,
+    modelId: "modello-sparito",
+    autoKeyword: true,
+    safetyCap: 12,
+    simulation: false,
+    plan: plan.slice(0, 1),
+    longSide: 1500,
+    generationLanes: 3,
+  });
+  assert.equal(getJobRow("job-lanes-odd")?.generation_lanes, 2);
+  assert.equal(getJobRow("job-lanes-odd")?.model_id, "modello-sparito");
   const imageId = "img-agency";
   insertImage({
     id: imageId,

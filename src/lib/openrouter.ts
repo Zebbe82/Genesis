@@ -1,4 +1,4 @@
-import { CHAT_MODEL, CULL_MODEL_FALLBACK, CULL_MODEL_PREFERRED } from "./models";
+import { CHAT_MODEL, CULL_MODEL_FALLBACKS, CULL_MODEL_PREFERRED } from "./models";
 import { redactSecrets } from "./redact";
 import { explicitAspectRatio } from "./ratios";
 
@@ -101,14 +101,14 @@ export async function chatText(options: {
 
   if (!response.ok) {
     const detail = redactSecrets(await response.text());
-    throw new Error(`Lettura modello ${response.status}: ${detail.slice(0, 300)}`);
+    throwOpenRouterFailure(response.status, detail, "Lettura modello");
   }
 
   const payload = (await response.json()) as {
     error?: { message?: string };
     choices?: { message?: { content?: string | null } }[];
   };
-  if (payload.error?.message) throw new Error(redactSecrets(payload.error.message));
+  if (payload.error?.message) throwOpenRouterFailure(200, redactSecrets(payload.error.message), "Lettura modello");
   const content = payload.choices?.[0]?.message?.content;
   if (!content?.trim()) throw new Error("OpenRouter ha risposto vuoto");
   return content;
@@ -176,14 +176,14 @@ export async function generateImage(options: {
 
   if (!response.ok) {
     const detail = redactSecrets(await response.text());
-    throw new Error(`Generazione ${response.status}: ${detail.slice(0, 300)}`);
+    throwOpenRouterFailure(response.status, detail, "Generazione");
   }
 
   const payload = (await response.json()) as {
     error?: { message?: string };
     data?: { b64_json?: string; url?: string }[];
   };
-  if (payload.error?.message) throw new Error(redactSecrets(payload.error.message));
+  if (payload.error?.message) throwOpenRouterFailure(200, redactSecrets(payload.error.message), "Generazione");
   const item = payload.data?.[0];
   if (item?.b64_json) return Buffer.from(item.b64_json, "base64");
   if (item?.url) {
@@ -206,27 +206,65 @@ export function outputResolution(value: string | undefined): string | undefined 
   return tier;
 }
 
+export const OPENROUTER_CREDIT_MESSAGE =
+  "Credito OpenRouter esaurito. Ricarica il tuo account su openrouter.ai/settings/credits per continuare.";
+
+export class OpenRouterCreditError extends Error {
+  constructor() {
+    super(OPENROUTER_CREDIT_MESSAGE);
+    this.name = "OpenRouterCreditError";
+  }
+}
+
+/** 402, or a credit phrase, becomes the Italian sentence. The raw JSON stays out. */
+export function openRouterCreditMessage(status: number, detail: string): string | null {
+  const text = detail.replace(/\s+/g, " ");
+  if (status === 402 || /insufficient credits/i.test(text) || /openrouter_credits/i.test(text)) {
+    return OPENROUTER_CREDIT_MESSAGE;
+  }
+  return null;
+}
+
+export function isOpenRouterCreditError(error: unknown): boolean {
+  return (
+    error instanceof OpenRouterCreditError ||
+    (error instanceof Error && error.message === OPENROUTER_CREDIT_MESSAGE)
+  );
+}
+
+function throwOpenRouterFailure(status: number, detail: string, prefix: string): never {
+  if (openRouterCreditMessage(status, detail)) throw new OpenRouterCreditError();
+  throw new Error(`${prefix} ${status}: ${redactSecrets(detail).slice(0, 300)}`);
+}
+
 let cullModelCache: { id: string; at: number } | null = null;
 
-/** Prefer grok-4-fast when the user's key can call it. Otherwise Gemini Flash. */
+async function modelHasEndpoints(id: string): Promise<boolean> {
+  try {
+    const response = await fetch(`${API}/models/${id}/endpoints`, {
+      headers: headers(),
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) return false;
+    const payload = (await response.json()) as { data?: { endpoints?: unknown[] } };
+    return (payload.data?.endpoints?.length ?? 0) > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Prefer Qwen3 VL. Then Haiku, then Gemini Flash Lite. */
 export async function cullModelId(): Promise<string> {
   if (cullModelCache && Date.now() - cullModelCache.at < 10 * 60_000) {
     return cullModelCache.id;
   }
-  let id = CULL_MODEL_FALLBACK;
-  try {
-    const response = await fetch(`${API}/models/${CULL_MODEL_PREFERRED}/endpoints`, {
-      headers: headers(),
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (response.ok) {
-      const payload = (await response.json()) as {
-        data?: { endpoints?: unknown[] };
-      };
-      if ((payload.data?.endpoints?.length ?? 0) > 0) id = CULL_MODEL_PREFERRED;
+  const chain = [CULL_MODEL_PREFERRED, ...CULL_MODEL_FALLBACKS];
+  let id = chain[chain.length - 1] ?? CULL_MODEL_PREFERRED;
+  for (const candidate of chain) {
+    if (await modelHasEndpoints(candidate)) {
+      id = candidate;
+      break;
     }
-  } catch {
-    id = CULL_MODEL_FALLBACK;
   }
   cullModelCache = { id, at: Date.now() };
   return id;

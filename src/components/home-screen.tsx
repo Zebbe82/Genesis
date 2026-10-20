@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { formatUsd, getModel, modelMenuLabel, previewRatio } from "@/lib/models";
+import { formatUsd, getModel, modelMenuLabel, previewRatio, resolveModelId } from "@/lib/models";
 import { imageCatalog } from "@/lib/providers/catalog";
 import { MAX_LONG_SIDE, MIN_LONG_SIDE, PRESET_RATIOS, isRatio } from "@/lib/ratios";
 import { CUSTOM_THEME, stockBrief, themeChoices } from "@/lib/themes";
@@ -17,6 +17,7 @@ import type { JobSummary } from "@/lib/types";
 const models = imageCatalog.flatMap((provider) => provider.models);
 const themes = themeChoices();
 const GOOD_COUNTS = [5, 10, 15, 25, 50, 75, 100, 150, 200, 250] as const;
+const LANE_CHOICES = [1, 2, 4] as const;
 const LONG_SIDES = [1200, 1250, 1300, 1350, 1400, 1450, 1500] as const;
 
 const fieldClass =
@@ -41,7 +42,8 @@ export function HomeScreen() {
   const [customPrompt, setCustomPrompt] = useState("");
   const [variety, setVariety] = useState(1);
   const [targetCount, setTargetCount] = useState(25);
-  const [modelId, setModelId] = useState(models[0]?.id ?? "black-forest-labs/flux-3-image");
+  const [modelId, setModelId] = useState(resolveModelId(models[0]?.id));
+  const [lanes, setLanes] = useState<(typeof LANE_CHOICES)[number]>(2);
   const [compoundKeywords, setCompoundKeywords] = useState(false);
   const [ratio, setRatio] = useState<string>("3:2");
   const [customRatio, setCustomRatio] = useState("32:9");
@@ -61,6 +63,10 @@ export function HomeScreen() {
   }
 
   useEffect(() => {
+    const saved = window.localStorage.getItem("genesis.modelId");
+    const next = resolveModelId(saved);
+    setModelId(next);
+    if (saved !== next) window.localStorage.setItem("genesis.modelId", next);
     loadStatus();
     void fetch("/api/settings", { cache: "no-store" })
       .then((response) => response.json())
@@ -133,6 +139,7 @@ export function HomeScreen() {
           modelId: model.id,
           longSide,
           variety,
+          lanes,
         }),
       });
       const raw = await response.text();
@@ -239,12 +246,38 @@ export function HomeScreen() {
           </div>
 
           <div className="flex flex-col gap-2">
+            <Label htmlFor="lanes">Generazioni insieme</Label>
+            <select
+              id="lanes"
+              className={fieldClass}
+              value={lanes}
+              onChange={(event) => {
+                const next = Number(event.target.value);
+                setLanes(next === 1 || next === 4 ? next : 2);
+              }}
+            >
+              {LANE_CHOICES.map((count) => (
+                <option key={count} value={count}>
+                  {count}
+                </option>
+              ))}
+            </select>
+            <p className="text-sm text-muted-foreground">
+              Ogni slot usa un prompt diverso. In fondo al lotto non si generano immagini in più.
+            </p>
+          </div>
+
+          <div className="flex flex-col gap-2">
             <Label htmlFor="model">Modello</Label>
             <select
               id="model"
               className={fieldClass}
               value={modelId}
-              onChange={(event) => setModelId(event.target.value)}
+              onChange={(event) => {
+                const next = resolveModelId(event.target.value);
+                setModelId(next);
+                window.localStorage.setItem("genesis.modelId", next);
+              }}
             >
               {models.map((item) => (
                 <option key={item.id} value={item.id}>
@@ -345,8 +378,8 @@ export function HomeScreen() {
             </p>
           ) : null}
 
-          {status && !keysReady ? (
-            <p className="text-sm text-destructive">Servono le chiavi OpenRouter e PhotoKeyworder.</p>
+          {status && !status.openrouter ? (
+            <p className="text-sm text-destructive">Serve la chiave OpenRouter.</p>
           ) : null}
           {creditsShort ? (
             <p className="text-sm text-destructive">

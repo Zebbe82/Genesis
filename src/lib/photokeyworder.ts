@@ -16,6 +16,12 @@ import { redactSecrets } from "./redact";
 
 const ENDPOINT = "https://api.photokeyworder.ai/v1/images/";
 
+export const PHOTOKEYWORDER_CREDIT_MESSAGE =
+  "Credito PhotoKeyworder esaurito. Ricarica il tuo account su photokeyworder.ai.";
+
+export const PHOTOKEYWORDER_INVALID_KEY =
+  "Chiave PhotoKeyworder non valida. Controlla la chiave su photokeyworder.ai.";
+
 /** Documented field. 1 = multi-word keywords, 0 = single words. */
 export function compoundKeywordsValue(compound: boolean): "0" | "1" {
   return compound ? "1" : "0";
@@ -58,9 +64,7 @@ export function photoKeyworderConfigured(): boolean {
 export function photoKeyworderAuthFailure(status: number, detail: string): string | null {
   const text = redactSecrets(detail).replace(/\s+/g, " ").trim().slice(0, 180);
   if (status === 401 || status === 403 || /invalid api key/i.test(text)) {
-    return text
-      ? `PhotoKeyworder ha rifiutato il token: ${text}`
-      : "PhotoKeyworder ha rifiutato il token.";
+    return PHOTOKEYWORDER_INVALID_KEY;
   }
   if (status === 400 || status === 422 || (status >= 200 && status < 300)) return null;
   return text
@@ -69,13 +73,13 @@ export function photoKeyworderAuthFailure(status: number, detail: string): strin
 }
 
 /** POST /v1/images/ with an empty form. No file, so this cannot keyword an image. */
-export async function photoKeyworderKeyRejection(): Promise<string | null> {
-  const token = photoKeyworderToken();
-  if (!token) return null;
+export async function probePhotoKeyworderToken(token: string): Promise<string | null> {
+  const trimmed = token.trim();
+  if (!trimmed) return PHOTOKEYWORDER_INVALID_KEY;
   try {
     const response = await fetch(ENDPOINT, {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: `Bearer ${trimmed}` },
       body: new FormData(),
       signal: AbortSignal.timeout(20_000),
     });
@@ -91,6 +95,12 @@ export async function photoKeyworderKeyRejection(): Promise<string | null> {
   } catch {
     return "Non riesco a raggiungere PhotoKeyworder per controllare il token.";
   }
+}
+
+export async function photoKeyworderKeyRejection(): Promise<string | null> {
+  const token = photoKeyworderToken();
+  if (!token) return null;
+  return probePhotoKeyworderToken(token);
 }
 
 async function uploadJpeg(jpeg: Buffer): Promise<Buffer> {
@@ -182,9 +192,10 @@ export async function keywordImage(input: {
 
   if (!response.ok || !payload || payload.success === false) {
     const reported = payload?.error ?? "";
-    const noCredits = payload?.credits_left === 0 || /credit/i.test(reported);
+    const noCredits =
+      response.status === 402 || payload?.credits_left === 0 || /credit/i.test(reported);
     const message = noCredits
-      ? reported || "Credito PhotoKeyworder esaurito."
+      ? PHOTOKEYWORDER_CREDIT_MESSAGE
       : reported || `Keywording ha risposto ${response.status}`;
     throw new PhotoKeyworderError(redactSecrets(message), response.status, payload?.error_code);
   }

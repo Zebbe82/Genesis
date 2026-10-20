@@ -35,6 +35,7 @@ export type JobRow = {
   simulation: number;
   plan_json: string;
   long_side: number;
+  generation_lanes: number;
   created_at: string;
   updated_at: string;
 };
@@ -93,6 +94,7 @@ function openDatabase(): DatabaseSync {
       simulation INTEGER NOT NULL,
       plan_json TEXT NOT NULL,
       long_side INTEGER NOT NULL DEFAULT 1200,
+      generation_lanes INTEGER NOT NULL DEFAULT 2,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -119,6 +121,9 @@ function openDatabase(): DatabaseSync {
   const columns = db.prepare("PRAGMA table_info(jobs)").all() as { name: string }[];
   if (!columns.some((column) => column.name === "long_side")) {
     db.exec("ALTER TABLE jobs ADD COLUMN long_side INTEGER NOT NULL DEFAULT 1200");
+  }
+  if (!columns.some((column) => column.name === "generation_lanes")) {
+    db.exec("ALTER TABLE jobs ADD COLUMN generation_lanes INTEGER NOT NULL DEFAULT 2");
   }
   const imageColumns = db.prepare("PRAGMA table_info(images)").all() as { name: string }[];
   if (!imageColumns.some((column) => column.name === "agency_rel")) {
@@ -150,6 +155,7 @@ export function createJob(input: {
   simulation: boolean;
   plan: PlannedPrompt[];
   longSide: number;
+  generationLanes?: number;
 }): void {
   const stamp = now();
   getDb()
@@ -157,8 +163,8 @@ export function createJob(input: {
       `INSERT INTO jobs (
         id, order_text, target_count, brief_json, model_id, auto_keyword, safety_cap,
         status, kept_count, attempt_count, keyword_status, simulation, plan_json,
-        long_side, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, 'off', ?, ?, ?, ?, ?)`,
+        long_side, generation_lanes, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, 'off', ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       input.id,
@@ -171,6 +177,7 @@ export function createJob(input: {
       input.simulation ? 1 : 0,
       JSON.stringify(input.plan),
       input.longSide,
+      input.generationLanes === 1 || input.generationLanes === 4 ? input.generationLanes : 2,
       stamp,
       stamp,
     );

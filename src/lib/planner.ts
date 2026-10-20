@@ -205,21 +205,17 @@ function peopleLine(index: number): string {
     : "No people in the frame.";
 }
 
-/** Next prompt. `advanced` is how many prompts already produced a keep, not how many images were kept. */
-export function promptForKeptCount(
-  plan: PlannedPrompt[],
-  advanced: number,
-): PlannedPrompt | undefined {
-  if (!Number.isInteger(advanced) || advanced < 0) return undefined;
+/** Prompts in lot order, without a near-duplicate concept when variety is above 0. */
+export function distinctPrompts(plan: PlannedPrompt[]): PlannedPrompt[] {
   const variety = plan.find((slot) => typeof slot.variety === "number")?.variety ?? 0;
-  if (!(variety > 0)) return plan[advanced];
+  if (!(variety > 0)) return [...plan];
 
   const accepted: Concept[] = [];
   const framingCounts = new Map<string, number>();
   const framings = new Set(
     plan.map((slot) => slot.framing).filter((item): item is string => Boolean(item)),
   );
-  let ordinal = 0;
+  const chosen: PlannedPrompt[] = [];
 
   for (const slot of plan) {
     const concept = slot.conceptKey ? conceptFromKey(slot.conceptKey) : conceptOf(slot.prompt);
@@ -228,12 +224,20 @@ export function promptForKeptCount(
       const unused = [...framings].some((item) => (framingCounts.get(item) ?? 0) === 0);
       if ((framingCounts.get(slot.framing) ?? 0) > 0 && unused) continue;
     }
-    if (ordinal === advanced) return slot;
+    chosen.push(slot);
     accepted.push(concept);
     if (slot.framing) framingCounts.set(slot.framing, (framingCounts.get(slot.framing) ?? 0) + 1);
-    ordinal += 1;
   }
-  return undefined;
+  return chosen;
+}
+
+/** Next prompt. `advanced` is how many prompts already produced a keep, not how many images were kept. */
+export function promptForKeptCount(
+  plan: PlannedPrompt[],
+  advanced: number,
+): PlannedPrompt | undefined {
+  if (!Number.isInteger(advanced) || advanced < 0) return undefined;
+  return distinctPrompts(plan)[advanced];
 }
 
 export function buildPlan(options: {

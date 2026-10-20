@@ -6,11 +6,18 @@ export const MAX_TARGET = 250;
 
 /**
  * Chat model for brief parsing and prompt planning.
- * Culling prefers x-ai/grok-4-fast when that model is on the user's key.
+ * Culling prefers Qwen3 VL, then Haiku, then a Gemini Flash Lite.
  */
 export const CHAT_MODEL = "google/gemini-2.5-flash";
-export const CULL_MODEL_PREFERRED = "x-ai/grok-4-fast";
-export const CULL_MODEL_FALLBACK = "google/gemini-2.5-flash";
+export const CULL_MODEL_PREFERRED = "qwen/qwen3-vl-235b-a22b-instruct";
+export const CULL_MODEL_FALLBACKS = [
+  "anthropic/claude-haiku-5.5",
+  "google/gemini-3.1-flash-lite",
+  "google/gemini-2.5-flash-lite",
+] as const;
+/** Published estimate for one culling look, not added to the image price. */
+export const CULL_USD_PER_CHECK = 0.0005;
+export const DEFAULT_MODEL_ID = "black-forest-labs/flux-3-image-klein";
 
 export type StockModel = {
   id: string;
@@ -39,121 +46,122 @@ export function modelMenuLabel(model: StockModel): string {
   return model.priceIsEstimate ? `${model.name} · circa ${price}` : `${model.name} · ${price}`;
 }
 
+const FLUX_RATIOS = [
+  "21:9",
+  "2:1",
+  "16:9",
+  "3:2",
+  "7:5",
+  "4:3",
+  "5:4",
+  "1:1",
+  "4:5",
+  "3:4",
+  "5:7",
+  "2:3",
+  "9:16",
+  "1:2",
+  "9:21",
+] as const;
+
+const COMMON_RATIOS = ["1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16", "21:9", "4:5", "5:4"] as const;
+
 /**
- * Locked 15 Oct 2026 from OpenRouter's image catalog
- * (`GET /api/v1/images/models`) and same-month comparisons.
+ * Low-cost OpenRouter image lineup. Prices are the estimates agreed for 0.1.13.
+ * A stored id that is not in this list falls back to FLUX 3 Klein.
  */
 export const MODELS: readonly StockModel[] = [
   {
-    id: "black-forest-labs/flux-3-image",
-    name: "FLUX 3",
+    id: "black-forest-labs/flux-3-image-klein",
+    name: "FLUX 3 Klein",
     role: "photo",
-    blurb:
-      "Il più fotografico: pelle, luce e ambienti credibili per lo stock.",
-    aspectRatios: [
-      "21:9",
-      "2:1",
-      "16:9",
-      "3:2",
-      "7:5",
-      "4:3",
-      "5:4",
-      "1:1",
-      "4:5",
-      "3:4",
-      "5:7",
-      "2:3",
-      "9:16",
-      "1:2",
-      "9:21",
-    ],
-    resolution: "2K",
-    usdPerImage: 0.07,
-    priceNote:
-      "Prezzo OpenRouter a 1.5K, la risoluzione che Genesis invia. Il listino a 2K è 0,10 $.",
-  },
-  {
-    id: "recraft/recraft-v4.1-pro",
-    name: "Recraft V4.1 Pro",
-    role: "illustration",
-    blurb: "Il più adatto a illustrazioni e grafica, in raster pronto da ritagliare.",
-    aspectRatios: ["1:1", "4:3", "3:4", "16:9", "9:16"],
-    usdPerImage: 0.21,
-    priceNote: "Prezzo per immagine su OpenRouter (15 ott 2026).",
-  },
-  {
-    id: "openai/gpt-image-2.5-sunburst",
-    name: "GPT Image 2.5",
-    role: "layout",
-    blurb: "Il più preciso su cornici, bordi e copyspace centrale vuoto.",
-    aspectRatios: ["1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16", "21:9"],
-    quality: "high",
-    usdPerImage: 0.16,
+    blurb: "Il modello predefinito. Foto economiche, con rapporto esplicito.",
+    aspectRatios: FLUX_RATIOS,
+    resolution: "1K",
+    usdPerImage: 0.008,
     priceIsEstimate: true,
-    priceNote:
-      "OpenRouter fattura a token, non a immagine. 0,16 $ è la stima già usata a qualità alta, non un listino fisso.",
+    priceNote: "Stima circa 0,008 $ a immagine, a 1K.",
   },
   {
     id: "recraft/recraft-v4.1-flash",
     name: "Recraft V4.1 Flash",
     role: "illustration",
-    blurb: "Illustrazione veloce, nello stesso stile Recraft a un prezzo più basso.",
+    blurb: "Illustrazione veloce, nello stile Recraft.",
     aspectRatios: ["1:1", "4:3", "3:4", "16:9", "9:16"],
     usdPerImage: 0.007,
-    priceNote: "Prezzo fisso OpenRouter per immagine, 19 ott 2026.",
+    priceIsEstimate: true,
+    priceNote: "Stima circa 0,007 $ a immagine.",
   },
   {
-    id: "black-forest-labs/flux-3-image-klein",
-    name: "FLUX 3 Klein",
+    id: "openai/gpt-5-image-mini",
+    name: "GPT-5 Image Mini",
     role: "photo",
-    blurb: "La variante economica di FLUX 3.",
-    aspectRatios: [
-      "21:9",
-      "2:1",
-      "16:9",
-      "3:2",
-      "7:5",
-      "4:3",
-      "5:4",
-      "1:1",
-      "4:5",
-      "3:4",
-      "5:7",
-      "2:3",
-      "9:16",
-      "1:2",
-      "9:21",
-    ],
-    resolution: "1K",
-    usdPerImage: 0.009,
-    priceNote: "Prezzo fisso OpenRouter a 1K, 19 ott 2026.",
+    blurb: "Il modello OpenAI piccolo, per foto e scene semplici.",
+    aspectRatios: COMMON_RATIOS,
+    usdPerImage: 0.012,
+    priceIsEstimate: true,
+    priceNote: "Stima circa 0,012 $ a immagine.",
+  },
+  {
+    id: "black-forest-labs/flux.2-klein-4b",
+    name: "FLUX.2 Klein 4B",
+    role: "photo",
+    blurb: "La variante Klein più piccola di FLUX.2.",
+    aspectRatios: COMMON_RATIOS,
+    usdPerImage: 0.014,
+    priceIsEstimate: true,
+    priceNote: "Stima circa 0,014 $ a immagine.",
+  },
+  {
+    id: "krea/krea-2-medium-turbo",
+    name: "Krea 2 Medium Turbo",
+    role: "photo",
+    blurb: "Krea in versione media e veloce.",
+    aspectRatios: COMMON_RATIOS,
+    usdPerImage: 0.015,
+    priceIsEstimate: true,
+    priceNote: "Stima circa 0,015 $ a immagine.",
   },
   {
     id: "bytedance-seed/seedream-5-0-flash",
-    name: "Seedream 5 Flash",
+    name: "Seedream 5.0 Flash",
     role: "photo",
     blurb: "Foto veloci di Seedream, con rapporto esplicito.",
-    aspectRatios: ["1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16", "21:9", "4:5", "5:4"],
+    aspectRatios: COMMON_RATIOS,
     resolution: "1K",
     usdPerImage: 0.018,
-    priceNote: "Prezzo fisso OpenRouter per immagine, 19 ott 2026.",
+    priceIsEstimate: true,
+    priceNote: "Stima circa 0,018 $ a immagine, a 1K.",
   },
   {
-    id: "google/gemini-3.1-flash-image",
+    id: "qwen/qwen-image-2.1-turbo",
+    name: "Qwen Image 2.1 Turbo",
+    role: "photo",
+    blurb: "Qwen Image nella versione turbo.",
+    aspectRatios: COMMON_RATIOS,
+    usdPerImage: 0.018,
+    priceIsEstimate: true,
+    priceNote: "Stima circa 0,018 $ a immagine.",
+  },
+  {
+    id: "google/gemini-2.5-flash-image",
     name: "Nano Banana",
     role: "photo",
-    blurb: "Gemini 3.1 Flash Image, la Nano Banana economica. Non è il tier Pro.",
-    aspectRatios: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9", "4:1", "1:4"],
-    resolution: "1K",
-    usdPerImage: 0.067,
+    blurb: "Gemini 2.5 Flash Image, la Nano Banana.",
+    aspectRatios: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"],
+    usdPerImage: 0.039,
     priceIsEstimate: true,
-    priceNote:
-      "OpenRouter non ha un prezzo fisso: l'immagine in uscita costa 60 $ per milione di token. Google indica 1120 token a 1K, cioè circa 0,067 $ a immagine.",
+    priceNote: "Stima circa 0,039 $ a immagine.",
   },
 ] as const;
 
 export function getModel(id: string): StockModel | undefined {
   return MODELS.find((model) => model.id === id);
+}
+
+/** A saved id that left the lineup becomes FLUX 3 Klein. */
+export function resolveModelId(id: string | null | undefined): string {
+  return getModel(id ?? "")?.id ?? DEFAULT_MODEL_ID;
 }
 
 /**
@@ -167,14 +175,8 @@ export function generationTier(model: { resolution?: string } | undefined): stri
   return value;
 }
 
-export function suggestModelId(brief: Brief): string {
-  if (brief.frames || brief.centralCopyspace) {
-    return "openai/gpt-image-2.5-sunburst";
-  }
-  if (brief.illustrationCount > brief.photoCount) {
-    return "recraft/recraft-v4.1-pro";
-  }
-  return "black-forest-labs/flux-3-image";
+export function suggestModelId(_brief: Brief): string {
+  return DEFAULT_MODEL_ID;
 }
 
 export function previewRatio(modelId: string, ratio: string) {
@@ -196,5 +198,6 @@ export function estimateCost(modelId: string, targetCount: number) {
     usd: cap * model.usdPerImage,
     note: model.priceNote,
     perImage: model.usdPerImage,
+    cullPerCheck: CULL_USD_PER_CHECK,
   };
 }

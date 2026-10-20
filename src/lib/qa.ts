@@ -1,7 +1,6 @@
 import sharp from "sharp";
 import type { Brief, CullDefect } from "./types";
-import { chatText, cullModelId, extractJson } from "./openrouter";
-import { CULL_MODEL_PREFERRED } from "./models";
+import { chatText, cullModelId, extractJson, isOpenRouterCreditError } from "./openrouter";
 import { CLEAR_KEEP_REASON, isParserMiss } from "./cull-reason";
 import { cullChecklistPrompt, cullModuleById, type CullModule } from "./cull-checklist";
 
@@ -247,8 +246,6 @@ export async function reviewImage(jpeg: Buffer, brief: Brief): Promise<ReviewRes
     .jpeg({ quality: 80 })
     .toBuffer();
   const model = await cullModelId();
-  const reasoning =
-    model === CULL_MODEL_PREFERRED ? { enabled: false as const } : undefined;
 
   const user = [
     `Border required on all sides: ${brief.frames ? "yes" : "no"}.`,
@@ -263,7 +260,6 @@ export async function reviewImage(jpeg: Buffer, brief: Brief): Promise<ReviewRes
       model,
       temperature: 0,
       maxTokens: 420,
-      reasoning,
       user: [
         { type: "text", text: user },
         {
@@ -273,7 +269,8 @@ export async function reviewImage(jpeg: Buffer, brief: Brief): Promise<ReviewRes
       ],
     });
     return settleReview(text);
-  } catch {
+  } catch (error) {
+    if (isOpenRouterCreditError(error)) throw error;
     return KEPT;
   }
 }

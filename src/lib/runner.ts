@@ -17,14 +17,15 @@ import {
 } from "./db";
 import { generationTier, getModel } from "./models";
 import { writeStockMetadata } from "./metadata";
-import { openRouterConfigured } from "./openrouter";
+import { OPENROUTER_CREDIT_MESSAGE, isOpenRouterCreditError, openRouterConfigured } from "./openrouter";
 import {
   keywordImage,
+  PHOTOKEYWORDER_CREDIT_MESSAGE,
   photoKeyworderConfigured,
   knownPhotoKeyworderCredits,
   rememberPhotoKeyworderCredits,
 } from "./photokeyworder";
-import { promptForKeptCount } from "./planner";
+import { distinctPrompts } from "./planner";
 import { providerForModel } from "./providers";
 import { reviewImage } from "./qa";
 import { redactSecrets } from "./redact";
@@ -40,6 +41,7 @@ import {
 import { beginUpscale, endUpscale } from "./upscale-progress";
 import type { JobRow } from "./db";
 import type { PhotoKeyworderMetadata } from "./photokeyworder";
+import type { PlannedPrompt } from "./types";
 
 const globalRun = globalThis as unknown as {
   __lottoRunning?: Set<string>;
@@ -61,24 +63,66 @@ function clientError(error: unknown, fallback: string): string {
   return redactSecrets(message).slice(0, 400);
 }
 
-const PK_EMPTY =
-  "Credito PhotoKeyworder esaurito. Le immagini già keywordate restano. Il lotto non si scarica finché non sono tutte keywordate.";
+const PK_EMPTY = PHOTOKEYWORDER_CREDIT_MESSAGE;
 
-/** Two attempts of the current prompt. Never more. */
-export const GENERATION_LANES = 2;
+/** Choices on the form. Anything else stays at 2. */
+export const GENERATION_LANE_CHOICES = [1, 2, 4] as const;
 
 /** Two Nomos8k upscales. Never three. Drops to one after a GPU memory failure. */
 export const UPSCALE_LANES = 2;
 
-/** Prompts that already produced a keep. Two keeps of one prompt advance one concept. */
+/** A prompt is abandoned after this many culling rejects. */
+export const PROMPT_REJECT_LIMIT = 2;
+
+/** Prompts that already produced a keep. */
 export function conceptCursor(keptSlotIndexes: readonly number[]): number {
   return new Set(keptSlotIndexes.filter((index) => Number.isInteger(index))).size;
 }
 
-export function generationWidth(attemptCount: number, safetyCap: number): number {
-  if (!Number.isFinite(attemptCount) || !Number.isFinite(safetyCap)) return 0;
-  if (attemptCount >= safetyCap) return 0;
-  return Math.min(GENERATION_LANES, safetyCap - attemptCount);
+export function clampGenerationLanes(value: number): 1 | 2 | 4 {
+  if (value === 1 || value === 4) return value;
+  return 2;
+}
+
+/** Never more than the chosen lanes, the images still needed, or the safety room. */
+export function generationWidth(input: {
+  lanes: number;
+  attemptCount: number;
+  safetyCap: number;
+  remainingNeeded: number;
+}): number {
+  const lanes = clampGenerationLanes(input.lanes);
+  if (!Number.isFinite(input.attemptCount) || !Number.isFinite(input.safetyCap)) return 0;
+  const room = input.safetyCap - input.attemptCount;
+  const needed = Math.floor(input.remainingNeeded);
+  if (room < 1 || needed < 1) return 0;
+  return Math.min(lanes, room, needed);
+}
+
+export function selectGenerationSlots(input: {
+  plan: PlannedPrompt[];
+  images: readonly { slotIndex: number; verdict: string }[];
+  width: number;
+}): PlannedPrompt[] {
+  const width = Math.max(0, Math.floor(input.width));
+  if (width < 1) return [];
+  const kept = new Set<number>();
+  const rejects = new Map<number, number>();
+  for (const image of input.images) {
+    if (!Number.isInteger(image.slotIndex)) continue;
+    if (image.verdict === "keep") kept.add(image.slotIndex);
+    else if (image.verdict === "reject") {
+      rejects.set(image.slotIndex, (rejects.get(image.slotIndex) ?? 0) + 1);
+    }
+  }
+  const chosen: PlannedPrompt[] = [];
+  for (const slot of distinctPrompts(input.plan)) {
+    if (kept.has(slot.index)) continue;
+    if ((rejects.get(slot.index) ?? 0) >= PROMPT_REJECT_LIMIT) continue;
+    chosen.push(slot);
+    if (chosen.length === width) break;
+  }
+  return chosen;
 }
 
 export function nextUpscaleLanes(current: number, gpuMemoryFailure: boolean): number {
@@ -138,13 +182,19 @@ async function runJob(jobId: string): Promise<void> {
     }
 
     const plan = readPlan(row);
-    const advanced = conceptCursor(
-      listImages(jobId)
-        .filter((image) => image.verdict === "keep")
-        .map((image) => image.slotIndex),
-    );
-    const slot = promptForKeptCount(plan, advanced);
-    if (!slot) {
+    const images = listImages(jobId);
+    const width = generationWidth({
+      lanes: row.generation_lanes,
+      attemptCount: row.attempt_count,
+      safetyCap: row.safety_cap,
+      remainingNeeded: row.target_count - row.kept_count,
+    });
+    const slots = selectGenerationSlots({
+      plan,
+      images: images.map((image) => ({ slotIndex: image.slotIndex, verdict: image.verdict })),
+      width,
+    });
+    if (slots.length < 1) {
       await finishCulling(row);
       return;
     }
@@ -167,17 +217,12 @@ async function runJob(jobId: string): Promise<void> {
       return;
     }
 
-    const width = generationWidth(row.attempt_count, row.safety_cap);
-    if (width < 1) {
-      await finishCulling(row);
-      return;
-    }
-
     const brief = readBrief(row);
     const model = getModel(row.model_id);
     const attempts = await Promise.all(
-      Array.from({ length: width }, () =>
-        generateAttempt({
+      slots.map(async (slot) => ({
+        slot,
+        attempt: await generateAttempt({
           jobId,
           provider,
           modelId: row.model_id,
@@ -188,13 +233,35 @@ async function runJob(jobId: string): Promise<void> {
           quality: model?.quality,
           longSide: clampLongSide(row.long_side),
         }),
-      ),
+      })),
     );
 
     let batchErrors = 0;
     let batchHadSuccess = false;
     let lastError = "";
-    for (const attempt of attempts) {
+    let creditStop = false;
+    for (const item of attempts) {
+      const slot = item.slot;
+      const attempt = item.attempt;
+      if (attempt.error === OPENROUTER_CREDIT_MESSAGE) {
+        creditStop = true;
+        lastError = OPENROUTER_CREDIT_MESSAGE;
+        insertImage({
+          id: attempt.id,
+          jobId,
+          slotIndex: slot.index,
+          prompt: slot.prompt,
+          style: slot.style,
+          requestedRatio: slot.requestedRatio,
+          generateRatio: slot.requestedRatio,
+          cropped: false,
+          fileRel: attempt.relative,
+          verdict: "error",
+          verdictSource: "generation",
+          reason: OPENROUTER_CREDIT_MESSAGE,
+        });
+        continue;
+      }
       if (attempt.error || !attempt.jpeg || !attempt.relative) {
         batchErrors += 1;
         lastError = attempt.error ?? "Generazione fallita";
@@ -235,7 +302,10 @@ async function runJob(jobId: string): Promise<void> {
         batchHadSuccess = true;
       } catch (error) {
         batchErrors += 1;
-        lastError = clientError(error, "Generazione fallita");
+        lastError = isOpenRouterCreditError(error)
+          ? OPENROUTER_CREDIT_MESSAGE
+          : clientError(error, "Generazione fallita");
+        if (lastError === OPENROUTER_CREDIT_MESSAGE) creditStop = true;
         insertImage({
           id: attempt.id,
           jobId,
@@ -253,6 +323,13 @@ async function runJob(jobId: string): Promise<void> {
       }
     }
 
+    if (creditStop) {
+      updateJob(jobId, {
+        status: "failed",
+        error: OPENROUTER_CREDIT_MESSAGE,
+      });
+      return;
+    }
     if (batchHadSuccess) consecutiveErrors = 0;
     else consecutiveErrors += batchErrors;
     if (consecutiveErrors >= 3) {
@@ -458,8 +535,9 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
       if (!meta) {
         if (credits != null && credits < 1) {
           creditBlocked = true;
+          lastError = PK_EMPTY;
           failed += 1;
-          continue;
+          break;
         }
         try {
           const jpeg = fs.readFileSync(absolute);
@@ -484,7 +562,7 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
             creditBlocked = true;
             credits = 0;
             rememberPhotoKeyworderCredits(0);
-            continue;
+            break;
           }
           lastError = clientError(error, "Keywording fallito");
           continue;

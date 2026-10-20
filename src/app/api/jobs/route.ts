@@ -1,13 +1,13 @@
 import { briefIssues } from "@/lib/brief";
 import { createJob, listJobSummaries } from "@/lib/db";
-import { MAX_TARGET, SAFETY_MULTIPLIER } from "@/lib/models";
-import { chatText, extractJson, openRouterConfigured } from "@/lib/openrouter";
+import { MAX_TARGET, SAFETY_MULTIPLIER, resolveModelId } from "@/lib/models";
+import { chatText, extractJson, isOpenRouterCreditError, openRouterConfigured } from "@/lib/openrouter";
 import { buildPlan, clampVariety, localAxes, type Axes } from "@/lib/planner";
 import { startBlocker } from "@/lib/preflight";
 import { providerForModel } from "@/lib/providers";
 import { redactSecrets } from "@/lib/redact";
 import { clampLongSide } from "@/lib/ratios";
-import { kickJob } from "@/lib/runner";
+import { clampGenerationLanes, kickJob } from "@/lib/runner";
 import { readLocalSettings } from "@/lib/settings";
 import type { Brief } from "@/lib/types";
 
@@ -67,6 +67,7 @@ Each subject must be a different concept and a different composition. Stay on th
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : "planner";
+    if (isOpenRouterCreditError(error)) throw error;
     console.warn("prompt planner fallback", redactSecrets(message));
     return undefined;
   }
@@ -89,13 +90,15 @@ async function createBatch(request: Request) {
     modelId?: string;
     longSide?: number;
     variety?: number;
+    lanes?: number;
   } | null;
 
   const orderText = body?.orderText?.trim() ?? "";
   const targetCount = Number(body?.targetCount);
   const brief = asBrief(body?.brief);
-  const provider = providerForModel(body?.modelId ?? "");
-  const model = provider?.models.find((item) => item.id === body?.modelId);
+  const modelId = resolveModelId(body?.modelId);
+  const provider = providerForModel(modelId);
+  const model = provider?.models.find((item) => item.id === modelId);
   if (orderText.length < 3 || !brief || !model) {
     return Response.json({ error: "Ordine, lettura o modello incompleti." }, { status: 400 });
   }
@@ -147,6 +150,7 @@ async function createBatch(request: Request) {
     simulation: false,
     plan,
     longSide: clampLongSide(Number(body?.longSide)),
+    generationLanes: clampGenerationLanes(Number(body?.lanes)),
   });
   kickJob(id);
   return Response.json({ id }, { status: 201 });
