@@ -70,7 +70,10 @@ export const GENERATION_LANES = 2;
 /** Two Nomos8k upscales. Never three. Drops to one after a GPU memory failure. */
 export const UPSCALE_LANES = 2;
 
-export const EXTRA_KEEP_REASON = "Questo tentativo non conta: il prompt è già stato tenuto.";
+/** Prompts that already produced a keep. Two keeps of one prompt advance one concept. */
+export function conceptCursor(keptSlotIndexes: readonly number[]): number {
+  return new Set(keptSlotIndexes.filter((index) => Number.isInteger(index))).size;
+}
 
 export function generationWidth(attemptCount: number, safetyCap: number): number {
   if (!Number.isFinite(attemptCount) || !Number.isFinite(safetyCap)) return 0;
@@ -135,7 +138,12 @@ async function runJob(jobId: string): Promise<void> {
     }
 
     const plan = readPlan(row);
-    const slot = promptForKeptCount(plan, row.kept_count);
+    const advanced = conceptCursor(
+      listImages(jobId)
+        .filter((image) => image.verdict === "keep")
+        .map((image) => image.slotIndex),
+    );
+    const slot = promptForKeptCount(plan, advanced);
     if (!slot) {
       await finishCulling(row);
       return;
@@ -185,7 +193,6 @@ async function runJob(jobId: string): Promise<void> {
 
     let batchErrors = 0;
     let batchHadSuccess = false;
-    let won = false;
     let lastError = "";
     for (const attempt of attempts) {
       if (attempt.error || !attempt.jpeg || !attempt.relative) {
@@ -210,16 +217,6 @@ async function runJob(jobId: string): Promise<void> {
 
       try {
         const review = await reviewImage(attempt.jpeg, brief);
-        let verdict = review.verdict;
-        let reason = redactSecrets(review.reason);
-        let defects = review.verdict === "reject" ? review.defects : [];
-        if (verdict === "keep" && won) {
-          verdict = "reject";
-          reason = EXTRA_KEEP_REASON;
-          defects = [];
-        } else if (verdict === "keep") {
-          won = true;
-        }
         insertImage({
           id: attempt.id,
           jobId,
@@ -230,10 +227,10 @@ async function runJob(jobId: string): Promise<void> {
           generateRatio: slot.requestedRatio,
           cropped: attempt.cropped,
           fileRel: attempt.relative,
-          verdict,
+          verdict: review.verdict,
           verdictSource: "qa",
-          reason,
-          cullDefects: defects,
+          reason: redactSecrets(review.reason),
+          cullDefects: review.verdict === "reject" ? review.defects : [],
         });
         batchHadSuccess = true;
       } catch (error) {

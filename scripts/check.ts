@@ -8,7 +8,7 @@ import { FALLBACK_SUBJECTS, conceptFromKey, conceptOf, conceptsConflict } from "
 import { buildPlan, localAxes, promptForKeptCount } from "../src/lib/planner";
 import { engineFileRel, fitToRatio } from "../src/lib/crop";
 import { CULL_MODULES, cullChecklistPrompt } from "../src/lib/cull-checklist";
-import { CLEAR_KEEP_REASON, isParserMiss, shownCullReason } from "../src/lib/cull-reason";
+import { CLEAR_KEEP_REASON, shownCullReason } from "../src/lib/cull-reason";
 import { createJob, getImageRow, getJobRow, healParserMisses, insertImage, saveImageAgency, toJobView } from "../src/lib/db";
 import { imageProvider, imageProviders } from "../src/lib/providers";
 import {
@@ -29,9 +29,9 @@ import { redactSecrets } from "../src/lib/redact";
 import { saveSecrets, secretStatus } from "../src/lib/secrets";
 import { clampLongSide, explicitAspectRatio } from "../src/lib/ratios";
 import {
-  EXTRA_KEEP_REASON,
   GENERATION_LANES,
   UPSCALE_LANES,
+  conceptCursor,
   generationWidth,
   nextUpscaleLanes,
 } from "../src/lib/runner";
@@ -355,7 +355,10 @@ const repeated = [
 ];
 assert.equal(promptForKeptCount(repeated, 0)?.index, 0);
 assert.equal(promptForKeptCount(repeated, 1)?.index, 2);
-assert.equal(isParserMiss(EXTRA_KEEP_REASON), false);
+assert.equal(conceptCursor([]), 0);
+assert.equal(conceptCursor([0, 0]), 1);
+assert.equal(conceptCursor([0]), 1);
+assert.equal(conceptCursor([0, 4]), 2);
 assert.equal(GENERATION_LANES, 2);
 assert.equal(UPSCALE_LANES, 2);
 assert.equal(generationWidth(0, 10), 2);

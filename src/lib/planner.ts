@@ -205,14 +205,14 @@ function peopleLine(index: number): string {
     : "No people in the frame.";
 }
 
-/** The prompt for this keep. Rejected tries stay on it. Near-duplicates are skipped only when variety is set. */
+/** Next prompt. `advanced` is how many prompts already produced a keep, not how many images were kept. */
 export function promptForKeptCount(
   plan: PlannedPrompt[],
-  keptCount: number,
+  advanced: number,
 ): PlannedPrompt | undefined {
-  if (!Number.isInteger(keptCount) || keptCount < 0) return undefined;
+  if (!Number.isInteger(advanced) || advanced < 0) return undefined;
   const variety = plan.find((slot) => typeof slot.variety === "number")?.variety ?? 0;
-  if (!(variety > 0)) return plan[keptCount];
+  if (!(variety > 0)) return plan[advanced];
 
   const accepted: Concept[] = [];
   const framingCounts = new Map<string, number>();
@@ -228,7 +228,7 @@ export function promptForKeptCount(
       const unused = [...framings].some((item) => (framingCounts.get(item) ?? 0) === 0);
       if ((framingCounts.get(slot.framing) ?? 0) > 0 && unused) continue;
     }
-    if (ordinal === keptCount) return slot;
+    if (ordinal === advanced) return slot;
     accepted.push(concept);
     if (slot.framing) framingCounts.set(slot.framing, (framingCounts.get(slot.framing) ?? 0) + 1);
     ordinal += 1;
