@@ -2,20 +2,56 @@ import { ratioChoice } from "./ratios";
 import type { Brief } from "./types";
 
 export const SAFETY_MULTIPLIER = 3;
-export const MAX_TARGET = 250;
+export const MAX_TARGET = 1000;
+
+/** Attempts allowed for a batch. Large targets stay at 3×; tiny ones still have room to recover. */
+export function attemptBudget(targetCount: number): number {
+  const target = Math.max(0, Math.floor(targetCount));
+  return Math.max(target * SAFETY_MULTIPLIER, target + 10);
+}
 
 /**
  * Chat model for brief parsing and prompt planning.
- * Vision QA prefers GPT-5.6 Luna, then Qwen3 VL, Haiku, and Gemini Flash Lite.
+ * Vision QA uses Gemini 3.8 Flash when people may appear, and GPT-5.6 Luna for object-only batches.
  */
 export const CHAT_MODEL = "google/gemini-2.5-flash";
 export const CULL_MODEL_PREFERRED = "openai/gpt-5.6-luna";
 export const CULL_MODEL_LABEL = "GPT-5.6 Luna";
+export const GEMINI_CULL_LABEL = "Gemini 3.8 Flash";
+
+/** Object and scene batches. Luna first, then Gemini 3.8 Flash, then Qwen3 VL. */
 export const CULL_MODEL_FALLBACKS = [
+  "google/gemini-3.8-flash",
   "qwen/qwen3-vl-235b-a22b-instruct",
-  "anthropic/claude-haiku-5.5",
-  "google/gemini-3.1-flash-lite",
 ] as const;
+
+export const OBJECT_CULL_CHAIN = [CULL_MODEL_PREFERRED, ...CULL_MODEL_FALLBACKS] as const;
+
+/**
+ * Default judge when people is Auto or With People.
+ * Gemini 3.8 Flash first, because smaller vision models miss extra or fused fingers.
+ */
+export const PEOPLE_CULL_CHAIN = [
+  "google/gemini-3.8-flash",
+  "openai/gpt-5.4-mini",
+  "qwen/qwen3-vl-235b-a22b-instruct",
+  "openai/gpt-5.6-luna",
+  "anthropic/claude-haiku-5.5",
+] as const;
+
+export function isNoPeople(people: string | null | undefined): boolean {
+  return people === "none" || people === "no_people";
+}
+
+/** Auto and With People use Gemini. No People uses Luna. */
+export function cullChainFor(people: string | null | undefined): readonly string[] {
+  if (isNoPeople(people)) return OBJECT_CULL_CHAIN;
+  return PEOPLE_CULL_CHAIN;
+}
+
+export function cullModelLabel(people: string | null | undefined): string {
+  return isNoPeople(people) ? CULL_MODEL_LABEL : GEMINI_CULL_LABEL;
+}
 /**
  * Published estimate for one culling look, not added to the image price.
  * GPT-5.6 Luna is about $0.20/M input and $1.20/M output, ~$0.0004 per check.

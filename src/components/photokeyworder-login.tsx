@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { BrandLockup } from "@/components/brand-lockup";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -42,7 +43,7 @@ export function PhotoKeyworderLogin({ onSuccess }: { onSuccess: () => void }) {
           void enter();
         }}
       >
-        <p className="text-xl font-medium tracking-tight text-white">Genesis</p>
+        <BrandLockup size="login" />
         <h1 className="text-2xl font-medium text-white">Sign in with PhotoKeyworder</h1>
         <p className="text-sm leading-6 text-neutral-300">
           Genesis is exclusive to PhotoKeyworder users. Enter your PhotoKeyworder API key to continue.

@@ -129,6 +129,10 @@ export function buildPlan(options: {
   /** 0 stays on the first scene. 1 uses the full on-theme bank. Price is untouched. */
   variety?: number;
   creative?: CreativeControls;
+  /** Continue a plan that already has this many prompts. */
+  startIndex?: number;
+  /** When set, every slot uses this sentence instead of a varied scene bank. */
+  directText?: string;
 }): PlannedPrompt[] {
   const model = getModel(options.modelId);
   if (!model) throw new Error("Unknown model");
@@ -163,14 +167,22 @@ export function buildPlan(options: {
   );
 
   const plan: PlannedPrompt[] = [];
-  const total = variety <= 0 ? options.safetyCap : Math.min(options.safetyCap, scenes.length);
+  const startIndex = Math.max(0, Math.floor(options.startIndex ?? 0));
+  const total = options.directText
+    ? options.safetyCap
+    : variety <= 0
+      ? options.safetyCap
+      : Math.min(options.safetyCap, scenes.length);
 
-  for (let index = 0; index < total; index += 1) {
+  for (let offset = 0; offset < total; offset += 1) {
+    const index = startIndex + offset;
     const creative = options.creative;
-    const style: Style = creative ? creativeStyle(creative) : (styles[index] ?? "photo");
-    const requestedRatio = ratios[index] ?? brief.ratios[0]?.ratio ?? "3:2";
+    const style: Style = creative ? creativeStyle(creative) : (styles[offset] ?? "photo");
+    const requestedRatio = ratios[offset] ?? brief.ratios[0]?.ratio ?? "3:2";
     const choice = previewRatio(options.modelId, requestedRatio);
-    const rawScene = (variety <= 0 ? scenes[0] : scenes[index]) ?? `A scene about ${theme}`;
+    const rawScene = options.directText
+      ? options.directText
+      : ((variety <= 0 ? scenes[0] : scenes[offset]) ?? `A scene about ${theme}`);
     const scene = creative ? peopleSafeScene(rawScene, creative.people, theme) : rawScene;
     const framing = creative ? creativeCamera(creative, index).framing : pick(DEFAULT_FRAMINGS, index);
     const light = creative ? creativeCamera(creative, index).light : pick(DEFAULT_LIGHTS, index);
@@ -187,9 +199,11 @@ export function buildPlan(options: {
     const constraints = constraintSentences(brief, choice.crop, choice.requested);
     const direction = brief.notes.map((note) => note.trim()).filter(Boolean).join(" ");
     const directionLine = direction ? ` Direction: ${direction}.` : "";
-    const variable = creative
-      ? `${lead} ${body}. Camera: ${framing}. Light: ${light}. ${constraints}${directionLine} ${peopleClause(creative.people)} ${copyClause(creative.copySpace)}`.replace(/\s+/g, " ").trim()
-      : `${lead} ${body}. ${framing}, ${light}. Keep people fully inside the frame unless this is a deliberate close-up of the work.`;
+    const variable = options.directText
+      ? `${options.directText.trim().replace(/[.]+$/g, "")}. ${lead} Camera: ${framing}. Light: ${light}. ${constraints}${directionLine}${creative ? ` ${peopleClause(creative.people)} ${copyClause(creative.copySpace)}` : ""}`.replace(/\s+/g, " ").trim()
+      : creative
+        ? `${lead} ${body}. Camera: ${framing}. Light: ${light}. ${constraints}${directionLine} ${peopleClause(creative.people)} ${copyClause(creative.copySpace)}`.replace(/\s+/g, " ").trim()
+        : `${lead} ${body}. ${framing}, ${light}. Keep people fully inside the frame unless this is a deliberate close-up of the work.`;
     plan.push({
       index,
       style,
@@ -197,7 +211,7 @@ export function buildPlan(options: {
       generateRatio: choice.generated,
       crop: choice.crop,
       far: choice.far,
-      prompt: creative ? variable : `${variable} ${constraints}`,
+      prompt: options.directText || creative ? variable : `${variable} ${constraints}`,
       conceptKey: conceptKey(conceptOf(body, [theme])),
       variety,
       framing,

@@ -29,19 +29,21 @@ import {
   type VisualStyle,
 } from "@/lib/creative";
 import { genesisBridge } from "@/lib/desktop";
-import { isParserMiss, shownCullReason } from "@/lib/cull-reason";
+import { displayedReason, isParserMiss } from "@/lib/cull-reason";
 import { keptAreKeyworded, keptAreUpscaled } from "@/lib/delivery";
-import { CULL_MODEL_LABEL, CULL_USD_PER_CHECK, estimateCost, formatUsd, getModel, modelMenuLabel, previewRatio, resolveModelId } from "@/lib/models";
+import { CULL_USD_PER_CHECK, MAX_TARGET, cullModelLabel, estimateCost, formatUsd, getModel, modelMenuLabel, previewRatio, resolveModelId } from "@/lib/models";
 import { imageCatalog } from "@/lib/providers/catalog";
 import { batchProgress, imageStep } from "@/lib/pipeline";
 import { MAX_LONG_SIDE, MIN_LONG_SIDE, isRatio } from "@/lib/ratios";
+import { DESTINATION_REQUIRED } from "@/lib/user-messages";
 import { CUSTOM_THEME, stockBrief, themeChoices } from "@/lib/themes";
 import { cn } from "@/lib/utils";
 import type { JobSummary, JobView } from "@/lib/types";
 
 const models = imageCatalog.flatMap((provider) => provider.models);
 const themes = themeChoices();
-const GOOD_COUNTS = [5, 10, 15, 25, 50, 75, 100, 150, 200, 250] as const;
+const KEEP_PRESETS = [5, 10, 25, 50, 100, 250, 500] as const;
+const SIDEBAR_KEY = "genesis.sidebar";
 const LANE_CHOICES = [1, 2, 4] as const;
 const LONG_SIDES = [1200, 1250, 1300, 1350, 1400, 1450, 1500] as const;
 const FORM_RATIOS = ["3:2", "4:3", "16:9", "1:1", "9:16", "2:3", "21:9"] as const;
@@ -67,9 +69,41 @@ function ratioBox(ratio: string): { aspectRatio: string } {
   return { aspectRatio: width && height ? `${width} / ${height}` : "3 / 2" };
 }
 
+type SidebarMemory = {
+  themeId?: string;
+  customPrompt?: string;
+  variety?: number;
+  visualStyle?: VisualStyle;
+  lighting?: Lighting;
+  framing?: Framing;
+  people?: People;
+  copySpace?: CopySpace;
+  modelId?: string;
+  concurrency?: number;
+  aspectRatio?: string;
+  customRatio?: string;
+  ratioCustom?: boolean;
+  longSide?: number;
+  targetKept?: number;
+  compoundKeywords?: boolean;
+  outputDir?: string | null;
+};
+
+function readSidebar(): SidebarMemory {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as SidebarMemory;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export function Studio({ jobId }: { jobId?: string }) {
   const router = useRouter();
-  const [themeIt, setThemeIt] = useState<string>(themes[0]?.it ?? "Christmas");
+  const [hydrated, setHydrated] = useState(false);
+  const [themeIt, setThemeIt] = useState("Christmas");
   const [customPrompt, setCustomPrompt] = useState("");
   const [variety, setVariety] = useState(1);
   const [visualStyle, setVisualStyle] = useState<VisualStyle>("photo");
@@ -78,6 +112,7 @@ export function Studio({ jobId }: { jobId?: string }) {
   const [people, setPeople] = useState<People>("auto");
   const [copySpace, setCopySpace] = useState<CopySpace>("auto");
   const [targetCount, setTargetCount] = useState(25);
+  const [customKeep, setCustomKeep] = useState(false);
   const [modelId, setModelId] = useState(resolveModelId(models[0]?.id));
   const [lanes, setLanes] = useState<(typeof LANE_CHOICES)[number]>(2);
   const [compoundKeywords, setCompoundKeywords] = useState(false);
@@ -89,7 +124,11 @@ export function Studio({ jobId }: { jobId?: string }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [jobs, setJobs] = useState<JobSummary[]>([]);
   const [starting, setStarting] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [folderMissing, setFolderMissing] = useState(false);
+  const [folderPrompt, setFolderPrompt] = useState(0);
+  const [batchStatus, setBatchStatus] = useState<string | null>(null);
 
   function loadStatus() {
     void fetch("/api/status", { cache: "no-store" })
@@ -106,23 +145,95 @@ export function Studio({ jobId }: { jobId?: string }) {
   }, []);
 
   useEffect(() => {
-    const saved = window.localStorage.getItem("genesis.modelId");
-    const next = resolveModelId(saved);
-    setModelId(next);
-    if (saved !== next) window.localStorage.setItem("genesis.modelId", next);
+    const memory = readSidebar();
+    const legacyModel = window.localStorage.getItem("genesis.modelId");
+    if (typeof memory.themeId === "string" && memory.themeId) setThemeIt(memory.themeId);
+    if (typeof memory.customPrompt === "string") setCustomPrompt(memory.customPrompt);
+    if (typeof memory.variety === "number" && Number.isFinite(memory.variety)) {
+      setVariety(Math.min(1, Math.max(0, memory.variety)));
+    }
+    if (memory.visualStyle) setVisualStyle(memory.visualStyle);
+    if (memory.lighting) setLighting(memory.lighting);
+    if (memory.framing) setFraming(memory.framing);
+    if (memory.people) setPeople(memory.people);
+    if (memory.copySpace) setCopySpace(memory.copySpace);
+    setModelId(resolveModelId(memory.modelId || legacyModel));
+    if (memory.concurrency === 1 || memory.concurrency === 2 || memory.concurrency === 4) setLanes(memory.concurrency);
+    if (typeof memory.aspectRatio === "string" && memory.aspectRatio) setRatio(memory.aspectRatio);
+    if (typeof memory.customRatio === "string" && memory.customRatio) setCustomRatio(memory.customRatio);
+    if (typeof memory.ratioCustom === "boolean") setRatioCustom(memory.ratioCustom);
+    if (typeof memory.longSide === "number") setLongSide(memory.longSide);
+    if (typeof memory.targetKept === "number" && memory.targetKept >= 1 && memory.targetKept <= MAX_TARGET) {
+      setTargetCount(Math.floor(memory.targetKept));
+      setCustomKeep(!KEEP_PRESETS.includes(memory.targetKept as (typeof KEEP_PRESETS)[number]));
+    }
+    if (typeof memory.compoundKeywords === "boolean") setCompoundKeywords(memory.compoundKeywords);
     loadStatus();
     void fetch("/api/settings", { cache: "no-store" })
       .then((response) => response.json())
       .then((payload: { outputFolder?: string | null; compoundKeywords?: boolean }) => {
-        setFolder(payload.outputFolder ?? null);
-        setCompoundKeywords(payload.compoundKeywords === true);
+        const savedFolder = typeof memory.outputDir === "string" ? memory.outputDir : null;
+        const serverFolder = payload.outputFolder ?? null;
+        setFolder(savedFolder || serverFolder);
+        if (typeof memory.compoundKeywords !== "boolean") setCompoundKeywords(payload.compoundKeywords === true);
+        if (savedFolder && savedFolder !== serverFolder) {
+          void fetch("/api/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ outputFolder: savedFolder }),
+          });
+        }
       })
       .catch(() => {
-        setFolder(null);
-        setCompoundKeywords(false);
-      });
+        if (typeof memory.outputDir === "string") setFolder(memory.outputDir);
+      })
+      .finally(() => setHydrated(true));
     loadJobs();
   }, [loadJobs]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const memory: SidebarMemory = {
+      themeId: themeIt,
+      customPrompt,
+      variety,
+      visualStyle,
+      lighting,
+      framing,
+      people,
+      copySpace,
+      modelId,
+      concurrency: lanes,
+      aspectRatio: ratio,
+      customRatio,
+      ratioCustom,
+      longSide,
+      targetKept: targetCount,
+      compoundKeywords,
+      outputDir: folder,
+    };
+    window.localStorage.setItem(SIDEBAR_KEY, JSON.stringify(memory));
+    window.localStorage.setItem("genesis.modelId", modelId);
+  }, [
+    hydrated,
+    themeIt,
+    customPrompt,
+    variety,
+    visualStyle,
+    lighting,
+    framing,
+    people,
+    copySpace,
+    modelId,
+    lanes,
+    ratio,
+    customRatio,
+    ratioCustom,
+    longSide,
+    targetCount,
+    compoundKeywords,
+    folder,
+  ]);
 
   const chosenRatio = ratioCustom ? customRatio.trim() : ratio;
   const model = getModel(modelId) ?? models[0];
@@ -159,7 +270,14 @@ export function Studio({ jobId }: { jobId?: string }) {
   }
 
   async function startJob() {
+    if (!folder?.trim()) {
+      setFolderMissing(true);
+      setError(DESTINATION_REQUIRED);
+      setFolderPrompt((value) => value + 1);
+      return;
+    }
     if (!model) return;
+    setFolderMissing(false);
     setError(null);
     setStarting(true);
     const brief = stockBrief({
@@ -181,6 +299,7 @@ export function Studio({ jobId }: { jobId?: string }) {
           longSide,
           variety,
           lanes,
+          customTheme: themeIt === CUSTOM_THEME,
           visualStyle,
           lighting,
           framing,
@@ -209,10 +328,21 @@ export function Studio({ jobId }: { jobId?: string }) {
     }
   }
 
+  async function stopBatch() {
+    if (!jobId) return;
+    setStopping(true);
+    try {
+      await fetch(`/api/jobs/${jobId}/stop`, { method: "POST" });
+      setBatchStatus("stopped");
+    } finally {
+      setStopping(false);
+    }
+  }
+
   const keysReady = Boolean(status?.openrouter && status.photokeyworder);
   const creditsShort =
     status?.photokeyworderCredits != null && status.photokeyworderCredits < targetCount;
-  const canStart = !starting && Boolean(folder) && subject.length >= 3 && ratioOk && keysReady && !creditsShort;
+  const canStart = !starting && subject.length >= 3 && ratioOk && keysReady && !creditsShort;
 
   async function openFolder(path: string | null) {
     if (!path) return;
@@ -224,6 +354,17 @@ export function Studio({ jobId }: { jobId?: string }) {
     const opened = await bridge.openFolder(path);
     if (!opened) setError("Could not open the folder.");
   }
+
+  if (!hydrated) {
+    return (
+      <div className="flex flex-1 items-center justify-center bg-[#1a1a1a] text-sm text-neutral-400">
+        Loading the studio…
+      </div>
+    );
+  }
+
+  const customTheme = themeIt === CUSTOM_THEME;
+  const runningBatch = Boolean(jobId) && batchStatus === "running";
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-[#1a1a1a] lg:flex-row">
@@ -244,16 +385,24 @@ export function Studio({ jobId }: { jobId?: string }) {
               ))}
             </select>
           </Field>
-          <Field label="Custom prompt (optional)" htmlFor="custom-prompt">
+          <Field label={customTheme ? "Describe your custom theme or scene" : "Custom prompt (optional)"} htmlFor="custom-prompt">
             <Textarea
               id="custom-prompt"
               value={customPrompt}
               onChange={(event) => setCustomPrompt(event.target.value)}
-              placeholder="Leave blank to let Genesis generate varied prompts automatically"
-              className="min-h-16 border-neutral-700 bg-[#141414] text-sm text-white"
+              placeholder={customTheme ? "Describe your custom theme or scene" : "Leave blank to let Genesis generate varied prompts automatically"}
+              className={cn(
+                "min-h-16 border-neutral-700 bg-[#141414] text-sm text-white",
+                customTheme && "border-[#d5ead4]",
+                customTheme && customPrompt.trim().length < 3 && "border-red-500",
+              )}
             />
             <p className="text-xs leading-5 text-neutral-400">
-              If left blank, Genesis automatically writes varied prompts on your chosen theme.
+              {customTheme
+                ? variety <= 0.15
+                  ? "Low variety uses this text as the scene prompt."
+                  : "Genesis expands this into varied scenes that stay on your topic."
+                : "If left blank, Genesis automatically writes varied prompts on your chosen theme."}
             </p>
           </Field>
           <div className="flex flex-col gap-1">
@@ -412,20 +561,57 @@ export function Studio({ jobId }: { jobId?: string }) {
                 ))}
               </select>
             </Field>
-            <Field label="Good images to keep" htmlFor="good-count">
-              <select
-                id="good-count"
-                className={fieldClass}
-                value={targetCount}
-                onChange={(event) => setTargetCount(Number(event.target.value))}
+          </div>
+          <div id="good-count" className="rounded-xl border border-[#d5ead4]/50 bg-[#1c241c] px-3 py-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-base font-semibold text-white">Good images to keep</p>
+              <span className="rounded-full bg-[#d5ead4] px-2.5 py-0.5 text-sm font-semibold text-[#142016]">{targetCount}</span>
+            </div>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {KEEP_PRESETS.map((count) => (
+                <button
+                  key={count}
+                  type="button"
+                  className={cn(
+                    "h-8 rounded-full px-3 text-sm",
+                    !customKeep && targetCount === count ? "bg-[#d5ead4] font-semibold text-[#142016]" : "bg-[#141414] text-neutral-200",
+                  )}
+                  onClick={() => {
+                    setCustomKeep(false);
+                    setTargetCount(count);
+                  }}
+                >
+                  {count}
+                </button>
+              ))}
+              <button
+                type="button"
+                className={cn(
+                  "h-8 rounded-full px-3 text-sm",
+                  customKeep ? "bg-[#d5ead4] font-semibold text-[#142016]" : "bg-[#141414] text-neutral-200",
+                )}
+                onClick={() => setCustomKeep(true)}
               >
-                {GOOD_COUNTS.map((count) => (
-                  <option key={count} value={count}>
-                    {count}
-                  </option>
-                ))}
-              </select>
-            </Field>
+                Custom
+              </button>
+            </div>
+            {customKeep ? (
+              <input
+                id="good-count-custom"
+                aria-label="Custom number of good images"
+                type="number"
+                min={1}
+                max={MAX_TARGET}
+                value={targetCount}
+                onChange={(event) => {
+                  const next = Math.floor(Number(event.target.value));
+                  if (!Number.isFinite(next)) return;
+                  setTargetCount(Math.min(MAX_TARGET, Math.max(1, next)));
+                }}
+                className={cn(fieldClass, "mt-2")}
+              />
+            ) : null}
+            <p className="mt-2 text-xs text-neutral-400">Any number from 1 to {MAX_TARGET}. Extra generations may run so the kept images pass QA.</p>
           </div>
           <p className="text-xs text-neutral-400">
             {MIN_LONG_SIDE}–{MAX_LONG_SIDE} px. Extra generations may run so the kept images pass QA.
@@ -433,7 +619,16 @@ export function Studio({ jobId }: { jobId?: string }) {
         </Section>
 
         <Section title="3. Destination & Cost">
-          <OutputFolderBar folder={folder} onFolder={setFolder} />
+          <OutputFolderBar
+            folder={folder}
+            invalid={folderMissing}
+            promptToken={folderPrompt}
+            onFolder={(next) => {
+              setFolder(next);
+              setFolderMissing(false);
+              setError(null);
+            }}
+          />
           <Field label="Keywords" htmlFor="keywords">
             <select
               id="keywords"
@@ -455,7 +650,7 @@ export function Studio({ jobId }: { jobId?: string }) {
               </p>
               <p className="mt-1 text-xs leading-5 text-neutral-400">
                 {targetCount} good images · {model.name} · {lanes} {lanes === 1 ? "lane" : "lanes"}. Generation uses a safety cap of 3×.
-                QA culling uses {CULL_MODEL_LABEL}, about {formatUsd(CULL_USD_PER_CHECK)} per check. Variety does not change the price.
+                QA culling uses {cullModelLabel(people)}, about {formatUsd(CULL_USD_PER_CHECK)} per check. Variety does not change the price.
               </p>
             </div>
           ) : null}
@@ -474,21 +669,33 @@ export function Studio({ jobId }: { jobId?: string }) {
         </Section>
         </div>
         <div className="border-t border-neutral-800 bg-[#202020] px-4 py-3">
-          <Button
-            id="start-button"
-            type="button"
-            className="h-12 w-full bg-[#d5ead4] text-base font-semibold text-[#142016] hover:bg-[#e7f6e6]"
-            disabled={!canStart}
-            onClick={() => void startJob()}
-          >
-            {starting ? "Starting…" : "Start Batch"}
-          </Button>
+          {runningBatch ? (
+            <Button
+              id="stop-button"
+              type="button"
+              className="h-12 w-full bg-red-700 text-base font-semibold text-white hover:bg-red-600"
+              disabled={stopping}
+              onClick={() => void stopBatch()}
+            >
+              {stopping ? "Stopping…" : "Stop Batch"}
+            </Button>
+          ) : (
+            <Button
+              id="start-button"
+              type="button"
+              className="h-12 w-full bg-[#d5ead4] text-base font-semibold text-[#142016] hover:bg-[#e7f6e6]"
+              disabled={!canStart}
+              onClick={() => void startJob()}
+            >
+              {starting ? "Starting…" : "Start Batch"}
+            </Button>
+          )}
         </div>
       </aside>
 
       <div className="min-w-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
         {jobId ? (
-          <BatchWorkspace id={jobId} />
+          <BatchWorkspace id={jobId} onStatus={setBatchStatus} />
         ) : (
           <Overview
             theme={themeIt}
@@ -668,7 +875,7 @@ function Workflow() {
   );
 }
 
-function BatchWorkspace({ id }: { id: string }) {
+function BatchWorkspace({ id, onStatus }: { id: string; onStatus: (status: string) => void }) {
   const [job, setJob] = useState<JobView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [keywording, setKeywording] = useState(false);
@@ -688,9 +895,10 @@ function BatchWorkspace({ id }: { id: string }) {
     }
     const payload = (await response.json()) as JobView;
     setJob(payload);
+    onStatus(payload.status);
     setError(null);
     return payload;
-  }, [id]);
+  }, [id, onStatus]);
 
   useEffect(() => {
     let stop = false;
@@ -766,6 +974,21 @@ function BatchWorkspace({ id }: { id: string }) {
         </p>
       </div>
       <section className="rounded-2xl bg-[#262626] px-4 py-3" aria-live="polite">
+        <div className="mb-3 flex items-start justify-between gap-3">
+          <p className="text-sm text-neutral-300">{job.status === "stopped" ? "Batch stopped by user" : "Four stages"}</p>
+          {job.status === "running" ? (
+            <Button
+              id="stop-button-panel"
+              type="button"
+              className="h-9 bg-red-700 text-white hover:bg-red-600"
+              onClick={() => {
+                void fetch(`/api/jobs/${id}/stop`, { method: "POST" }).then(() => load());
+              }}
+            >
+              Stop Batch
+            </Button>
+          ) : null}
+        </div>
         <div className="mb-2 h-2 overflow-hidden rounded-full bg-[#141414]">
           <div className="h-full rounded-full bg-[#d7e0d4]" style={{ width: `${progress.percent}%` }} />
         </div>
@@ -791,7 +1014,7 @@ function BatchWorkspace({ id }: { id: string }) {
           ))}
         </ol>
       </section>
-      {job.error ? <p className="text-sm text-red-300">{job.error}</p> : null}
+      {job.error && job.status !== "stopped" ? <p className="text-sm text-red-300">{job.error}</p> : null}
       {job.keywordError && job.keywordStatus !== "done" ? <p className="text-sm text-red-300">{job.keywordError}</p> : null}
       <div className="flex flex-wrap gap-2">
         <Button
@@ -838,7 +1061,7 @@ function BatchWorkspace({ id }: { id: string }) {
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={`/api/images/${image.id}`}
-                      alt={image.title || shownCullReason(image.reason)}
+                      alt={image.title || displayedReason({ ...image, verdict })}
                       className={cn("absolute inset-0 h-full w-full object-contain", verdict === "reject" && "opacity-80")}
                     />
                     <span className="pointer-events-none absolute top-2 right-2 grid size-8 place-items-center rounded-full bg-black/70 text-white opacity-0 group-hover:opacity-100">
@@ -857,7 +1080,25 @@ function BatchWorkspace({ id }: { id: string }) {
                     </span>
                   </div>
                   {step ? <p className="text-xs text-[#d7e0d4]">{step}</p> : null}
-                  <p className="text-sm text-neutral-200">{shownCullReason(image.reason)}</p>
+                  <p className="text-sm text-neutral-200">{displayedReason({ ...image, verdict })}</p>
+                  {verdict === "keep" && image.title ? (
+                    <div className="flex flex-col gap-1">
+                      <p className="text-sm font-semibold text-white">{image.title}</p>
+                      {image.description ? <p className="text-sm text-neutral-300">{image.description}</p> : null}
+                      {image.keywords && image.keywords.length > 0 ? (
+                        <p className="text-xs leading-5 text-neutral-400">
+                          <span className="mr-2 inline-flex rounded-full bg-[#1a1a1a] px-2 py-0.5 text-[11px] text-neutral-200">
+                            {image.keywords.length}
+                          </span>
+                          {image.keywords.join(", ")}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  <details className="text-xs text-neutral-400">
+                    <summary className="cursor-pointer text-neutral-300">Show prompt</summary>
+                    <p className="mt-1 whitespace-pre-wrap text-neutral-300">{image.prompt}</p>
+                  </details>
                   {verdict === "reject" ? (
                     <Button type="button" variant="outline" onClick={() => void override(image.id, "keep")}>
                       Keep anyway

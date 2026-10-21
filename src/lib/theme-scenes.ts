@@ -111,6 +111,7 @@ export function assembleThemeScenes(input: {
   drafts: readonly string[];
   count: number;
   variety: number;
+  avoid?: readonly string[];
 }): string[] {
   const theme = input.themeEn.trim() || "the subject";
   const variety = Number.isFinite(input.variety) ? Math.min(1, Math.max(0, input.variety)) : 1;
@@ -121,7 +122,7 @@ export function assembleThemeScenes(input: {
     ...local.slice(0, width),
   ];
   const chosen: string[] = [];
-  const accepted: Concept[] = [];
+  const accepted: Concept[] = (input.avoid ?? []).map((scene) => conceptOf(scene, [theme]));
   for (const candidate of candidates) {
     if (chosen.length >= input.count) break;
     const concept = conceptOf(candidate, [theme]);

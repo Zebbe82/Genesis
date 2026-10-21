@@ -100,10 +100,12 @@ export function wantsIllustration(themeIt: string, customPrompt: string): boolea
   return /illustraz|vettori|vettoriale|\bvector\b|\billustration\b|\brender\b/i.test(customPrompt);
 }
 
-export const CUSTOM_THEME = "Custom";
+export const CUSTOM_THEME = "Custom Theme / Prompt";
 
+/** Custom stays first. Every preset theme follows in A–Z order by its English label. */
 export function themeChoices(): StockTheme[] {
-  return [...STOCK_THEMES, { it: CUSTOM_THEME, en: "" }];
+  const sorted = [...STOCK_THEMES].sort((left, right) => left.it.localeCompare(right.it, "en"));
+  return [{ it: CUSTOM_THEME, en: "" }, ...sorted];
 }
 
 /** The subject sent to the planner. Never wraps the theme in an order sentence. */

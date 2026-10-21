@@ -33,7 +33,7 @@ export type PlannedPrompt = {
   framing?: string;
 };
 
-export type JobStatus = "running" | "done" | "failed";
+export type JobStatus = "running" | "done" | "failed" | "stopped";
 
 export type KeywordStatus =
   | "off"

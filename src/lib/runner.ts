@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { engineFileRel, engineJpeg, fitToRatio } from "./crop";
+import { parseCreative } from "./creative";
 import {
   absoluteImagePath,
   dataDir,
@@ -13,6 +14,7 @@ import {
   readPlan,
   saveImageAgency,
   saveImageKeywords,
+  savePlan,
   updateJob,
 } from "./db";
 import { generationTier, getModel } from "./models";
@@ -25,7 +27,8 @@ import {
   knownPhotoKeyworderCredits,
   rememberPhotoKeyworderCredits,
 } from "./photokeyworder";
-import { distinctPrompts } from "./planner";
+import { buildPlan, distinctPrompts } from "./planner";
+import { SCENE_CHUNK, planThemeScenes } from "./scene-plan";
 import { providerForModel } from "./providers";
 import { reviewImage } from "./qa";
 import { redactSecrets } from "./redact";
@@ -73,6 +76,27 @@ export const UPSCALE_LANES = 2;
 
 /** A prompt is abandoned after this many culling rejects. */
 export const PROMPT_REJECT_LIMIT = 2;
+
+/** PhotoKeyworder requests in flight for one batch. */
+export const PK_CONCURRENCY = 10;
+
+export const USER_STOP_MESSAGE = "Batch stopped by user";
+
+const stopFlags = new Set<string>();
+const abortControllers = new Map<string, AbortController>();
+
+export function requestStop(jobId: string): void {
+  stopFlags.add(jobId);
+  abortControllers.get(jobId)?.abort();
+  const row = getJobRow(jobId);
+  if (row?.status === "running") {
+    updateJob(jobId, { status: "stopped", error: USER_STOP_MESSAGE });
+  }
+}
+
+function jobStopped(jobId: string): boolean {
+  return stopFlags.has(jobId) || getJobRow(jobId)?.status === "stopped";
+}
 
 /** Prompts that already produced a keep. */
 export function conceptCursor(keptSlotIndexes: readonly number[]): number {
@@ -136,9 +160,256 @@ function creditExhausted(error: unknown): boolean {
   return /credit/i.test(message);
 }
 
-async function finishCulling(row: JobRow): Promise<void> {
-  updateJob(row.id, { status: "done" });
-  await keywordKeptImages(row.id);
+type Gate = { limit: number; active: number; waiters: Array<() => void> };
+
+function makeGate(limit: number): Gate {
+  return { limit, active: 0, waiters: [] };
+}
+
+async function acquire(gate: Gate): Promise<void> {
+  if (gate.active < gate.limit) {
+    gate.active += 1;
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    gate.waiters.push(() => {
+      gate.active += 1;
+      resolve();
+    });
+  });
+}
+
+function release(gate: Gate): void {
+  gate.active = Math.max(0, gate.active - 1);
+  const next = gate.waiters.shift();
+  if (next) next();
+}
+
+type Pipeline = {
+  keyword: Gate;
+  upscale: Gate;
+  pending: Set<Promise<void>>;
+  delivering: Set<string>;
+  upscaled: number;
+  upscaleSeen: number;
+  exportIndex: number;
+  lastError: string;
+  creditBlocked: boolean;
+};
+
+const pipelines = new Map<string, Pipeline>();
+
+function pipelineFor(jobId: string): Pipeline {
+  let pipe = pipelines.get(jobId);
+  if (!pipe) {
+    pipe = {
+      keyword: makeGate(PK_CONCURRENCY),
+      upscale: makeGate(UPSCALE_LANES),
+      pending: new Set(),
+      delivering: new Set(),
+      upscaled: 0,
+      upscaleSeen: 0,
+      exportIndex: 0,
+      lastError: "",
+      creditBlocked: false,
+    };
+    pipelines.set(jobId, pipe);
+  }
+  return pipe;
+}
+
+async function drainPipeline(jobId: string): Promise<void> {
+  const pipe = pipelines.get(jobId);
+  if (!pipe) return;
+  while (pipe.pending.size > 0) {
+    await Promise.allSettled([...pipe.pending]);
+  }
+  endUpscale(jobId);
+}
+
+function enqueueDelivery(jobId: string, imageId: string): void {
+  const pipe = pipelineFor(jobId);
+  if (pipe.delivering.has(imageId)) return;
+  const image = listImages(jobId).find((item) => item.id === imageId);
+  if (image?.agencyReady && image.title && (image.keywords?.length ?? 0) > 0) return;
+  pipe.delivering.add(imageId);
+  const exportIndex = pipe.exportIndex;
+  pipe.exportIndex += 1;
+  const task = deliverKept(jobId, imageId, exportIndex).finally(() => {
+    pipe.pending.delete(task);
+  });
+  pipe.pending.add(task);
+}
+
+async function deliverKept(jobId: string, imageId: string, exportIndex: number): Promise<void> {
+  const pipe = pipelineFor(jobId);
+  const row = getJobRow(jobId);
+  if (!row) return;
+  if (pipe.creditBlocked) return;
+  if (!photoKeyworderConfigured() && !openRouterConfigured()) {
+    pipe.lastError = "The PhotoKeyworder API key is missing.";
+    updateJob(jobId, { keywordStatus: "failed", keywordError: pipe.lastError });
+    return;
+  }
+  updateJob(jobId, { keywordStatus: "running", keywordError: null });
+
+  let meta: PhotoKeyworderMetadata | null = null;
+  await acquire(pipe.keyword);
+  try {
+    const image = listImages(jobId).find((item) => item.id === imageId);
+    const stored = getImageRow(imageId);
+    if (!image || image.verdict !== "keep" || !stored?.file_rel) return;
+    if (image.title && image.keywords && image.keywords.length > 0) {
+      meta = {
+        title: image.title,
+        description: image.description ?? image.title,
+        keywords: image.keywords,
+        creditsLeft: null,
+        generationId: null,
+      };
+    } else {
+      if (knownPhotoKeyworderCredits() != null && (knownPhotoKeyworderCredits() ?? 0) < 1 && !openRouterConfigured()) {
+        pipe.creditBlocked = true;
+        pipe.lastError = PK_EMPTY;
+        return;
+      }
+      try {
+        const absolute = absoluteImagePath(stored.file_rel);
+        meta = await keywordImage({
+          jpeg: fs.readFileSync(absolute),
+          filename: path.basename(absolute),
+          suggestion: readBrief(row).themeEn,
+          compoundKeywords: readLocalSettings().compoundKeywords,
+        });
+        await writeStockMetadata(absolute, meta);
+        saveImageKeywords(imageId, meta);
+        if (meta.creditsLeft != null) rememberPhotoKeyworderCredits(meta.creditsLeft);
+      } catch (error) {
+        if (creditExhausted(error)) {
+          pipe.creditBlocked = true;
+          pipe.lastError = PK_EMPTY;
+          rememberPhotoKeyworderCredits(0);
+          updateJob(jobId, { keywordError: PK_EMPTY, keywordCredits: 0 });
+          return;
+        }
+        pipe.lastError = clientError(error, "Keywording failed");
+        return;
+      }
+    }
+  } finally {
+    release(pipe.keyword);
+  }
+  if (!meta) return;
+
+  const stored = getImageRow(imageId);
+  if (!stored?.file_rel) return;
+  const source = absoluteImagePath(stored.file_rel);
+  const agencyRel = path.join("jobs", jobId, `${imageId}-agency.jpg`);
+  if (stored.agency_rel === agencyRel && fs.existsSync(absoluteImagePath(agencyRel))) return;
+
+  pipe.upscaleSeen += 1;
+  beginUpscale(jobId, pipe.upscaled, Math.max(pipe.upscaleSeen, 1));
+  await acquire(pipe.upscale);
+  try {
+    const saved = await runUpscale(source, agencyRel, meta, pipe);
+    if (!saved) return;
+    publishAgencyJpeg(absoluteImagePath(agencyRel), agencyExportName({ index: exportIndex, title: meta.title }));
+    saveImageAgency(imageId, agencyRel);
+    pipe.upscaled += 1;
+    beginUpscale(jobId, pipe.upscaled, Math.max(pipe.upscaleSeen, 1));
+  } catch (error) {
+    pipe.lastError = clientError(error, `Local upscale failed. ${NOT_THE_AGENCY_FILE}`);
+  } finally {
+    release(pipe.upscale);
+  }
+}
+
+async function runUpscale(
+  source: string,
+  agencyRel: string,
+  meta: PhotoKeyworderMetadata,
+  pipe: Pipeline,
+): Promise<boolean> {
+  try {
+    await upscaleToAgency(source, absoluteImagePath(agencyRel), meta);
+    return true;
+  } catch (error) {
+    const message = error instanceof UpscaleError ? error.message : clientError(error, `Local upscale failed. ${NOT_THE_AGENCY_FILE}`);
+    if (message === VULKAN_MISSING) {
+      pipe.lastError = message;
+      return false;
+    }
+    if (isGpuMemoryFailure(message) && pipe.upscale.limit > 1) {
+      pipe.upscale.limit = 1;
+      await upscaleToAgency(source, absoluteImagePath(agencyRel), meta);
+      return true;
+    }
+    pipe.lastError = message;
+    return false;
+  }
+}
+
+async function settleDelivery(jobId: string): Promise<void> {
+  const pipe = pipelines.get(jobId);
+  const images = listImages(jobId).filter((image) => image.verdict === "keep");
+  if (images.length === 0) return;
+  const keyworded = images.filter((image) => image.title && (image.keywords?.length ?? 0) > 0).length;
+  if (keyworded === images.length) {
+    updateJob(jobId, { keywordStatus: "done", keywordError: null });
+    return;
+  }
+  updateJob(jobId, {
+    keywordStatus: keyworded > 0 ? "partial" : "failed",
+    keywordError: pipe?.creditBlocked ? PK_EMPTY : pipe?.lastError || "Keywording is incomplete.",
+    keywordCredits: pipe?.creditBlocked ? 0 : undefined,
+  });
+}
+
+async function extendPlan(row: JobRow): Promise<boolean> {
+  const plan = readPlan(row);
+  if (plan.length >= row.safety_cap) return false;
+  const variety = plan.find((slot) => typeof slot.variety === "number")?.variety ?? 1;
+  if (!(variety > 0)) return false;
+  const count = Math.min(SCENE_CHUNK, row.safety_cap - plan.length);
+  if (count < 1) return false;
+  const brief = readBrief(row);
+  const creative = parseCreative({
+    visualStyle: row.visual_style,
+    lighting: row.lighting,
+    framing: row.framing,
+    people: row.people,
+    copySpace: row.copy_space,
+  });
+  let scenes: string[] = [];
+  try {
+    scenes = await planThemeScenes({
+      brief,
+      count,
+      variety,
+      creative,
+      avoid: plan.map((slot) => slot.prompt),
+    });
+  } catch (error) {
+    if (isOpenRouterCreditError(error)) throw error;
+  }
+  const extra = buildPlan({
+    brief,
+    modelId: row.model_id,
+    safetyCap: count,
+    scenes,
+    variety,
+    creative,
+    startIndex: plan.length,
+  });
+  if (extra.length < 1) return false;
+  savePlan(row.id, [...plan, ...extra]);
+  return true;
+}
+
+async function stopAndDrain(jobId: string): Promise<void> {
+  await drainPipeline(jobId);
+  updateJob(jobId, { status: "stopped", error: USER_STOP_MESSAGE });
+  await settleDelivery(jobId);
 }
 
 export function kickJob(jobId: string): void {
@@ -165,10 +436,19 @@ export function resumeInterruptedJobs(): void {
 
 async function runJob(jobId: string): Promise<void> {
   let consecutiveErrors = 0;
+  let extensions = 0;
+  for (const image of listImages(jobId)) {
+    if (image.verdict === "keep") enqueueDelivery(jobId, image.id);
+  }
 
   while (true) {
     const row = getJobRow(jobId);
-    if (!row || row.status !== "running") return;
+    if (!row) return;
+    if (row.status !== "running" || jobStopped(jobId)) {
+      if (jobStopped(jobId)) await stopAndDrain(jobId);
+      else await drainPipeline(jobId);
+      return;
+    }
     if (row.simulation) {
       updateJob(jobId, {
         status: "failed",
@@ -177,7 +457,13 @@ async function runJob(jobId: string): Promise<void> {
       return;
     }
     if (row.kept_count >= row.target_count || row.attempt_count >= row.safety_cap) {
-      await finishCulling(row);
+      await drainPipeline(jobId);
+      if (jobStopped(jobId)) {
+        await stopAndDrain(jobId);
+        return;
+      }
+      await settleDelivery(jobId);
+      updateJob(jobId, { status: "done", error: null });
       return;
     }
 
@@ -195,8 +481,29 @@ async function runJob(jobId: string): Promise<void> {
       width,
     });
     if (slots.length < 1) {
-      await finishCulling(row);
-      return;
+      let extended = false;
+      try {
+        extended = extensions < 40 && (await extendPlan(row));
+      } catch (error) {
+        if (isOpenRouterCreditError(error)) {
+          await drainPipeline(jobId);
+          updateJob(jobId, { status: "failed", error: OPENROUTER_CREDIT_MESSAGE });
+          await settleDelivery(jobId);
+          return;
+        }
+      }
+      if (!extended) {
+        await drainPipeline(jobId);
+        if (jobStopped(jobId)) {
+          await stopAndDrain(jobId);
+          return;
+        }
+        await settleDelivery(jobId);
+        updateJob(jobId, { status: "done", error: null });
+        return;
+      }
+      extensions += 1;
+      continue;
     }
 
     const provider = providerForModel(row.model_id);
@@ -219,22 +526,34 @@ async function runJob(jobId: string): Promise<void> {
 
     const brief = readBrief(row);
     const model = getModel(row.model_id);
-    const attempts = await Promise.all(
-      slots.map(async (slot) => ({
-        slot,
-        attempt: await generateAttempt({
-          jobId,
-          provider,
-          modelId: row.model_id,
-          prompt: slot.prompt,
-          aspectRatio: explicitAspectRatio(slot.generateRatio),
-          requestedRatio: slot.requestedRatio,
-          resolution: generationTier(model),
-          quality: model?.quality,
-          longSide: clampLongSide(row.long_side),
-        }),
-      })),
-    );
+    const controller = new AbortController();
+    abortControllers.set(jobId, controller);
+    let attempts: { slot: (typeof slots)[number]; attempt: Awaited<ReturnType<typeof generateAttempt>> }[] = [];
+    try {
+      attempts = await Promise.all(
+        slots.map(async (slot) => ({
+          slot,
+          attempt: await generateAttempt({
+            jobId,
+            provider,
+            modelId: row.model_id,
+            prompt: slot.prompt,
+            aspectRatio: explicitAspectRatio(slot.generateRatio),
+            requestedRatio: slot.requestedRatio,
+            resolution: generationTier(model),
+            quality: model?.quality,
+            longSide: clampLongSide(row.long_side),
+            signal: controller.signal,
+          }),
+        })),
+      );
+    } finally {
+      if (abortControllers.get(jobId) === controller) abortControllers.delete(jobId);
+    }
+    if (jobStopped(jobId)) {
+      await stopAndDrain(jobId);
+      return;
+    }
 
     let batchErrors = 0;
     let batchHadSuccess = false;
@@ -262,6 +581,7 @@ async function runJob(jobId: string): Promise<void> {
         });
         continue;
       }
+      if (attempt.error === "aborted") continue;
       if (attempt.error || !attempt.jpeg || !attempt.relative) {
         batchErrors += 1;
         lastError = attempt.error ?? "Generation failed";
@@ -302,9 +622,10 @@ async function runJob(jobId: string): Promise<void> {
           fileRel: attempt.relative,
           verdict: review.verdict,
           verdictSource: "qa",
-          reason: redactSecrets(review.reason),
+          reason: review.verdict === "keep" ? "No problem found." : redactSecrets(review.reason),
           cullDefects: review.verdict === "reject" ? review.defects : [],
         });
+        if (review.verdict === "keep") enqueueDelivery(jobId, attempt.id);
         batchHadSuccess = true;
       } catch (error) {
         batchErrors += 1;
@@ -330,19 +651,23 @@ async function runJob(jobId: string): Promise<void> {
     }
 
     if (creditStop) {
+      await drainPipeline(jobId);
       updateJob(jobId, {
         status: "failed",
         error: OPENROUTER_CREDIT_MESSAGE,
       });
+      await settleDelivery(jobId);
       return;
     }
     if (batchHadSuccess) consecutiveErrors = 0;
     else consecutiveErrors += batchErrors;
     if (consecutiveErrors >= 3) {
+      await drainPipeline(jobId);
       updateJob(jobId, {
         status: "failed",
         error: lastError || "Generation failed",
       });
+      await settleDelivery(jobId);
       return;
     }
   }
@@ -360,6 +685,7 @@ async function generateAttempt(input: {
   resolution: string | undefined;
   quality: string | undefined;
   longSide: number;
+  signal?: AbortSignal;
 }): Promise<{
   id: string;
   error: string | null;
@@ -375,6 +701,7 @@ async function generateAttempt(input: {
       aspectRatio: input.aspectRatio,
       resolution: input.resolution,
       quality: input.quality,
+      signal: input.signal,
     });
     const fitted = await fitToRatio(raw, input.requestedRatio, input.longSide);
     const relative = path.join("jobs", input.jobId, `${imageId}.jpg`);
@@ -390,6 +717,9 @@ async function generateAttempt(input: {
       cropped: fitted.cropped,
     };
   } catch (error) {
+    if (error instanceof Error && (error.name === "AbortError" || input.signal?.aborted)) {
+      return { id: imageId, error: "aborted", relative: null, jpeg: null, cropped: false };
+    }
     return {
       id: imageId,
       error: clientError(error, "Generation failed"),
@@ -495,145 +825,28 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
   try {
     const row = getJobRow(jobId);
     if (!row) return;
-    if (!photoKeyworderConfigured()) {
+    if (!photoKeyworderConfigured() && !openRouterConfigured()) {
       updateJob(jobId, {
         keywordStatus: "failed",
         keywordError: "The PhotoKeyworder API key is missing.",
       });
       return;
     }
-
-    const brief = readBrief(row);
     const images = listImages(jobId).filter((image) => image.verdict === "keep");
-    let credits: number | null = row.keyword_credits ?? knownPhotoKeyworderCredits();
-
-    updateJob(jobId, { keywordStatus: "running", keywordError: null });
-    let ok = 0;
-    let failed = 0;
-    let lastError = "";
-    let creditBlocked = false;
-
-    const pending: UpscaleTask[] = [];
-    let alreadyAgency = 0;
-
-    for (let index = 0; index < images.length; index += 1) {
-      const image = images[index]!;
-      const stored = getImageRow(image.id);
-      if (!stored?.file_rel) {
-        failed += 1;
-        lastError = "File missing";
-        continue;
-      }
-      const absolute = absoluteImagePath(stored.file_rel);
-      const alreadyKeyworded = Boolean(
-        image.title && image.keywords && image.keywords.length > 0,
-      );
-      let meta: PhotoKeyworderMetadata | null = alreadyKeyworded
-        ? {
-            title: image.title ?? "",
-            description: image.description ?? image.title ?? "",
-            keywords: image.keywords ?? [],
-            creditsLeft: credits,
-            generationId: null,
-          }
-        : null;
-
-      if (!meta) {
-        if (credits != null && credits < 1) {
-          creditBlocked = true;
-          lastError = PK_EMPTY;
-          failed += 1;
-          break;
-        }
-        try {
-          const jpeg = fs.readFileSync(absolute);
-          meta = await keywordImage({
-            jpeg,
-            filename: path.basename(absolute),
-            suggestion: brief.themeEn,
-            compoundKeywords: readLocalSettings().compoundKeywords,
-          });
-          await writeStockMetadata(absolute, meta);
-          saveImageKeywords(image.id, meta);
-          if (meta.creditsLeft != null) {
-            credits = meta.creditsLeft;
-            rememberPhotoKeyworderCredits(meta.creditsLeft);
-          } else if (credits != null) {
-            credits -= 1;
-          }
-        } catch (error) {
-          failed += 1;
-          if (creditExhausted(error)) {
-            lastError = PK_EMPTY;
-            creditBlocked = true;
-            credits = 0;
-            rememberPhotoKeyworderCredits(0);
-            break;
-          }
-          lastError = clientError(error, "Keywording failed");
-          continue;
-        }
-      }
-
-      const agencyRel = path.join("jobs", jobId, `${image.id}-agency.jpg`);
-      const agencyReady =
-        stored.agency_rel === agencyRel &&
-        fs.existsSync(absoluteImagePath(agencyRel));
-      if (agencyReady) {
-        ok += 1;
-        alreadyAgency += 1;
-        continue;
-      }
-
-      pending.push({
-        imageId: image.id,
-        source: absolute,
-        meta,
-        agencyRel,
-        exportIndex: index,
-        serialRetry: false,
-      });
-    }
-
-    if (pending.length > 0) {
-      const upscaled = await upscalePending(jobId, pending, alreadyAgency);
-      ok += upscaled.ok;
-      failed += upscaled.failed;
-      if (upscaled.lastError) lastError = upscaled.lastError;
-    }
-
     if (images.length === 0) {
       updateJob(jobId, {
         keywordStatus: "failed",
         keywordError: "No kept images to send to PhotoKeyworder.",
-        keywordCredits: credits,
+        keywordCredits: row.keyword_credits,
       });
       return;
     }
-
-    if (failed === 0) {
-      updateJob(jobId, {
-        keywordStatus: "done",
-        keywordError: null,
-        keywordCredits: credits,
-      });
-      return;
+    updateJob(jobId, { keywordStatus: "running", keywordError: null });
+    for (const image of images) {
+      enqueueDelivery(jobId, image.id);
     }
-
-    if (lastError && lastError !== PK_EMPTY) {
-      updateJob(jobId, {
-        keywordStatus: ok > 0 ? "partial" : "failed",
-        keywordError: redactSecrets(lastError).slice(0, 400),
-        keywordCredits: credits,
-      });
-      return;
-    }
-
-    updateJob(jobId, {
-      keywordStatus: ok > 0 ? "partial" : "failed",
-      keywordError: creditBlocked ? PK_EMPTY : redactSecrets(lastError).slice(0, 400) || "Keywording is incomplete.",
-      keywordCredits: creditBlocked ? (credits ?? 0) : credits,
-    });
+    await drainPipeline(jobId);
+    await settleDelivery(jobId);
   } finally {
     locks.delete(jobId);
   }

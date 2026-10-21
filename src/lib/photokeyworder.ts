@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import { chatTextFailover, extractJson, isTransientProviderStatus, openRouterConfigured, VISION_MODEL_CHAIN } from "./openrouter";
 import { redactSecrets } from "./redact";
 
 /**
@@ -25,6 +26,32 @@ export const PHOTOKEYWORDER_INVALID_KEY =
 /** Documented field. 1 = multi-word keywords, 0 = single words. */
 export function compoundKeywordsValue(compound: boolean): "0" | "1" {
   return compound ? "1" : "0";
+}
+
+/** Three retries after the first attempt: 2s, 4s, then 7s. */
+export const PK_RETRY_DELAYS_MS = [2000, 4000, 7000] as const;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Single words when compound is off. At most `limit` unique keywords. */
+export function shapeKeywords(words: readonly string[], compound: boolean, limit = 40): string[] {
+  const seen = new Set<string>();
+  const shaped: string[] = [];
+  for (const word of words) {
+    const parts = compound ? [word.trim()] : word.split(/[^A-Za-z0-9+-]+/).filter(Boolean);
+    for (const part of parts) {
+      const key = part.trim();
+      if (!key) continue;
+      const id = key.toLowerCase();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      shaped.push(key);
+      if (shaped.length === limit) return shaped;
+    }
+  }
+  return shaped;
 }
 
 export type PhotoKeyworderMetadata = {
@@ -150,9 +177,46 @@ export async function keywordImage(input: {
 }): Promise<PhotoKeyworderMetadata> {
   const token = photoKeyworderToken();
   if (!token) {
-    throw new PhotoKeyworderError("Manca il token PhotoKeyworder.", 401);
+    throw new PhotoKeyworderError("The PhotoKeyworder API key is missing.", 401);
   }
 
+  let last: unknown = null;
+  for (let attempt = 0; attempt < PK_RETRY_DELAYS_MS.length + 1; attempt += 1) {
+    try {
+      return await keywordImageOnce(input, token);
+    } catch (error) {
+      last = error;
+      const status = error instanceof PhotoKeyworderError ? error.status : 0;
+      const message = error instanceof Error ? error.message : "";
+      if (status === 401 || status === 403) throw error;
+      if (message === PHOTOKEYWORDER_CREDIT_MESSAGE) throw error;
+      const retryable =
+        !(error instanceof PhotoKeyworderError) || isTransientProviderStatus(status) || status === 0;
+      if (!retryable) throw error;
+      if (attempt < PK_RETRY_DELAYS_MS.length) {
+        await sleep(PK_RETRY_DELAYS_MS[attempt] ?? 7000);
+        continue;
+      }
+    }
+  }
+  try {
+    return await fallbackMetadata(input);
+  } catch (error) {
+    if (error instanceof PhotoKeyworderError) throw error;
+    const message = last instanceof Error ? last.message : "PhotoKeyworder is unreachable.";
+    throw new PhotoKeyworderError(redactSecrets(message).slice(0, 300), 503);
+  }
+}
+
+async function keywordImageOnce(
+  input: {
+    jpeg: Buffer;
+    filename: string;
+    suggestion?: string;
+    compoundKeywords?: boolean;
+  },
+  token: string,
+): Promise<PhotoKeyworderMetadata> {
   const prepared = await uploadJpeg(input.jpeg);
   const form = new FormData();
   form.append("data", prepared.toString("base64"));
@@ -217,6 +281,61 @@ export async function keywordImage(input: {
     creditsLeft:
       typeof payload.credits_left === "number" ? payload.credits_left : null,
     generationId: payload.generation_id ?? null,
+  };
+}
+
+async function fallbackMetadata(input: {
+  jpeg: Buffer;
+  suggestion?: string;
+  compoundKeywords?: boolean;
+}): Promise<PhotoKeyworderMetadata> {
+  if (!openRouterConfigured()) {
+    throw new PhotoKeyworderError(
+      "PhotoKeyworder is unreachable and OpenRouter is not available for metadata backup.",
+      503,
+    );
+  }
+  const preview = await sharp(input.jpeg, { failOn: "none" })
+    .resize({ width: 1024, height: 1024, fit: "inside", withoutEnlargement: true })
+    .jpeg({ quality: 80 })
+    .toBuffer();
+  const compound = input.compoundKeywords === true;
+  const text = await chatTextFailover({
+    models: VISION_MODEL_CHAIN,
+    temperature: 0.2,
+    maxTokens: 900,
+    timeoutMs: 45_000,
+    system: `Return JSON only. {"title":"short stock title","description":"one or two sentences","keywords":["keyword"]}
+Write agency-ready English stock metadata. No brand names. No camera settings.
+Provide exactly 40 keywords.
+${compound ? "Keywords may be short compound phrases." : "Each keyword is one English word, with no spaces."}`,
+    user: [
+      {
+        type: "text",
+        text: `Theme hint: ${input.suggestion?.trim() || "none"}. compound_keywords=${compound ? "1" : "0"}.`,
+      },
+      {
+        type: "image_url",
+        image_url: { url: `data:image/jpeg;base64,${preview.toString("base64")}`, detail: "high" },
+      },
+    ],
+  });
+  const parsed = extractJson(text) as { title?: unknown; description?: unknown; keywords?: unknown };
+  const title = typeof parsed.title === "string" ? parsed.title.trim() : "";
+  const description = typeof parsed.description === "string" ? parsed.description.trim() : title;
+  const keywords = shapeKeywords(keywordList(parsed.keywords), compound, 40);
+  if (!title || keywords.length < 8) {
+    throw new PhotoKeyworderError(
+      "PhotoKeyworder is unreachable and the metadata backup did not return a title and keywords.",
+      502,
+    );
+  }
+  return {
+    title,
+    description: description || title,
+    keywords,
+    creditsLeft: null,
+    generationId: null,
   };
 }
 

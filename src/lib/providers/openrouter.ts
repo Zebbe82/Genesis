@@ -21,6 +21,7 @@ export const openRouterImageProvider: ImageProvider = {
       aspectRatio,
       resolution: request.resolution,
       quality: request.quality,
+      signal: request.signal,
     });
   },
 };

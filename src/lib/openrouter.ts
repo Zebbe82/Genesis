@@ -1,4 +1,4 @@
-import { CHAT_MODEL, CULL_MODEL_FALLBACKS, CULL_MODEL_PREFERRED } from "./models";
+import { CHAT_MODEL, PEOPLE_CULL_CHAIN, cullChainFor } from "./models";
 import { redactSecrets } from "./redact";
 import { explicitAspectRatio } from "./ratios";
 
@@ -69,8 +69,41 @@ type ChatContent =
   | string
   | Array<
       | { type: "text"; text: string }
-      | { type: "image_url"; image_url: { url: string } }
+      | { type: "image_url"; image_url: { url: string; detail?: "high" | "low" | "auto" } }
     >;
+
+export const IMAGE_FAILOVER_MODELS = [
+  "black-forest-labs/flux-3-image-klein",
+  "black-forest-labs/flux.2-klein-4b",
+  "bytedance-seed/seedream-5-0-flash",
+  "krea/krea-2-medium-turbo",
+] as const;
+
+/** Planning and metadata failover. QA itself uses cullChainFor, which depends on people. */
+export const VISION_MODEL_CHAIN = [...PEOPLE_CULL_CHAIN, "google/gemini-3.1-flash-lite"] as const;
+
+export const TEMPORARY_PROVIDER_MESSAGE =
+  "Temporary provider error on OpenRouter. Retrying with next slot.";
+
+/** First retry waits 1.5s, the second waits 3s. */
+export function providerBackoffMs(attempt: number): number {
+  return attempt <= 0 ? 1500 : 3000;
+}
+
+export function isTransientProviderStatus(status: number): boolean {
+  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+class TransientProviderError extends Error {
+  constructor(message = "temporary") {
+    super(message);
+    this.name = "TransientProviderError";
+  }
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
 
 export async function chatText(options: {
   system: string;
@@ -110,8 +143,39 @@ export async function chatText(options: {
   };
   if (payload.error?.message) throwOpenRouterFailure(200, redactSecrets(payload.error.message), "Lettura modello");
   const content = payload.choices?.[0]?.message?.content;
-  if (!content?.trim()) throw new Error("OpenRouter ha risposto vuoto");
+  if (!content?.trim()) throw new TransientProviderError("OpenRouter returned an empty response");
   return content;
+}
+
+/** Tries each model, with two backoff retries on a temporary failure, then the next model. */
+export async function chatTextFailover(
+  options: Parameters<typeof chatText>[0] & { models: readonly string[] },
+): Promise<string> {
+  const models = options.models.length > 0 ? options.models : [options.model ?? CHAT_MODEL];
+  let last: unknown = null;
+  for (const model of models) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        return await chatText({ ...options, model });
+      } catch (error) {
+        if (isOpenRouterCreditError(error) || isAbortError(error)) throw error;
+        const message = error instanceof Error ? error.message : "";
+        if (/\b401\b|\b403\b/.test(message)) throw error;
+        last = error;
+        const transient =
+          error instanceof TransientProviderError ||
+          error instanceof TypeError ||
+          /429|500|502|503|504|empty|timeout|network|fetch/i.test(message);
+        if (attempt < 2 && transient) {
+          await sleep(providerBackoffMs(attempt));
+          continue;
+        }
+        break;
+      }
+    }
+  }
+  if (last instanceof Error && !/\{/.test(last.message)) throw last;
+  throw new Error(TEMPORARY_PROVIDER_MESSAGE);
 }
 
 const IMAGE_RATE_LIMIT_RETRIES = 4;
@@ -139,40 +203,37 @@ export function imageRetryDelayMs(
   return Math.min(cap, 2_000 * 2 ** Math.max(0, attempt));
 }
 
-export async function generateImage(options: {
+async function generateImageOnce(options: {
   modelId: string;
   prompt: string;
   aspectRatio: string;
   resolution?: string;
   quality?: string;
+  signal?: AbortSignal;
 }): Promise<Buffer> {
-  const aspectRatio = explicitAspectRatio(options.aspectRatio);
-  const resolution = outputResolution(options.resolution);
   const body: Record<string, unknown> = {
     model: options.modelId,
     prompt: options.prompt,
-    aspect_ratio: aspectRatio,
+    aspect_ratio: options.aspectRatio,
     n: 1,
   };
-  if (resolution) body.resolution = resolution;
+  if (options.resolution) body.resolution = options.resolution;
   if (options.quality && options.quality.toLowerCase() !== "auto") {
     body.quality = options.quality;
   }
 
-  let response: Response | null = null;
-  for (let attempt = 0; attempt <= IMAGE_RATE_LIMIT_RETRIES; attempt += 1) {
+  let response: Response;
+  try {
     response = await fetch(`${API}/images`, {
       method: "POST",
       headers: headers(),
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(180_000),
+      signal: options.signal ?? AbortSignal.timeout(180_000),
     });
-    if (response.status !== 429 || attempt === IMAGE_RATE_LIMIT_RETRIES) break;
-    const retryAfter = response.headers.get("retry-after");
-    await response.arrayBuffer().catch(() => null);
-    await sleep(imageRetryDelayMs(retryAfter, attempt));
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    throw new TransientProviderError(error instanceof Error ? error.message : "network");
   }
-  if (!response) throw new Error("Generation failed");
 
   if (!response.ok) {
     const detail = redactSecrets(await response.text());
@@ -190,10 +251,36 @@ export async function generateImage(options: {
     const downloaded = await fetch(item.url, {
       signal: AbortSignal.timeout(60_000),
     });
-    if (!downloaded.ok) throw new Error("Download immagine non riuscito");
+    if (!downloaded.ok) throw new TransientProviderError("The image download failed");
     return Buffer.from(await downloaded.arrayBuffer());
   }
-  throw new Error("OpenRouter non ha restituito un'immagine");
+  throw new TransientProviderError("OpenRouter returned no image");
+}
+
+export async function generateImage(options: {
+  modelId: string;
+  prompt: string;
+  aspectRatio: string;
+  resolution?: string;
+  quality?: string;
+  signal?: AbortSignal;
+}): Promise<Buffer> {
+  const aspectRatio = explicitAspectRatio(options.aspectRatio);
+  const resolution = outputResolution(options.resolution);
+  const chain = [options.modelId, ...IMAGE_FAILOVER_MODELS.filter((id) => id !== options.modelId)];
+  for (const modelId of chain) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        return await generateImageOnce({ ...options, modelId, aspectRatio, resolution });
+      } catch (error) {
+        if (isAbortError(error) || isOpenRouterCreditError(error)) throw error;
+        const message = error instanceof Error ? error.message : "";
+        if (/\b401\b|\b403\b/.test(message)) throw error;
+        if (attempt < 2) await sleep(providerBackoffMs(attempt));
+      }
+    }
+  }
+  throw new Error(TEMPORARY_PROVIDER_MESSAGE);
 }
 
 /** Refuses a 2K or 4K tier. The long side is applied later with sharp, capped at 1500. */
@@ -234,7 +321,9 @@ export function isOpenRouterCreditError(error: unknown): boolean {
 
 function throwOpenRouterFailure(status: number, detail: string, prefix: string): never {
   if (openRouterCreditMessage(status, detail)) throw new OpenRouterCreditError();
-  throw new Error(`${prefix} ${status}: ${redactSecrets(detail).slice(0, 300)}`);
+  const message = `${prefix} ${status}: ${redactSecrets(detail).slice(0, 300)}`;
+  if (isTransientProviderStatus(status) || status === 0) throw new TransientProviderError(message);
+  throw new Error(message);
 }
 
 let cullModelCache: { id: string; at: number } | null = null;
@@ -253,13 +342,13 @@ async function modelHasEndpoints(id: string): Promise<boolean> {
   }
 }
 
-/** Prefer GPT-5.6 Luna. Then Qwen3 VL, Haiku, and Gemini Flash Lite. */
+/** Default QA judge is Gemini 3.8 Flash. No People is chosen per image in reviewImage. */
 export async function cullModelId(): Promise<string> {
   if (cullModelCache && Date.now() - cullModelCache.at < 10 * 60_000) {
     return cullModelCache.id;
   }
-  const chain = [CULL_MODEL_PREFERRED, ...CULL_MODEL_FALLBACKS];
-  let id = chain[chain.length - 1] ?? CULL_MODEL_PREFERRED;
+  const chain = cullChainFor("auto");
+  let id = chain[chain.length - 1] ?? chain[0] ?? "google/gemini-3.8-flash";
   for (const candidate of chain) {
     if (await modelHasEndpoints(candidate)) {
       id = candidate;

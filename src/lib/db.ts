@@ -271,6 +271,12 @@ export function readPlan(row: JobRow): PlannedPrompt[] {
   return JSON.parse(row.plan_json) as PlannedPrompt[];
 }
 
+export function savePlan(id: string, plan: PlannedPrompt[]): void {
+  getDb()
+    .prepare("UPDATE jobs SET plan_json = ?, updated_at = ? WHERE id = ?")
+    .run(JSON.stringify(plan), now(), id);
+}
+
 export function readBrief(row: JobRow): Brief {
   return JSON.parse(row.brief_json) as Brief;
 }

@@ -1,15 +1,16 @@
 import { briefIssues } from "@/lib/brief";
 import { parseCreative } from "@/lib/creative";
 import { createJob, listJobSummaries } from "@/lib/db";
-import { MAX_TARGET, SAFETY_MULTIPLIER, resolveModelId } from "@/lib/models";
+import { MAX_TARGET, attemptBudget, resolveModelId } from "@/lib/models";
 import { buildPlan, clampVariety } from "@/lib/planner";
-import { planThemeScenes } from "@/lib/scene-plan";
+import { DIRECT_VARIETY, SCENE_CHUNK, planThemeScenes } from "@/lib/scene-plan";
 import { startBlocker } from "@/lib/preflight";
 import { providerForModel } from "@/lib/providers";
 import { redactSecrets } from "@/lib/redact";
 import { clampLongSide } from "@/lib/ratios";
 import { clampGenerationLanes, kickJob } from "@/lib/runner";
 import { readLocalSettings } from "@/lib/settings";
+import { DESTINATION_REQUIRED } from "@/lib/user-messages";
 import type { Brief } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -57,6 +58,7 @@ async function createBatch(request: Request) {
     longSide?: number;
     variety?: number;
     lanes?: number;
+    customTheme?: boolean;
     visualStyle?: unknown;
     lighting?: unknown;
     framing?: unknown;
@@ -89,28 +91,30 @@ async function createBatch(request: Request) {
       { status: 400 },
     );
   }
-  if (!readLocalSettings().outputFolder) {
-    return Response.json(
-      { error: "Choose the folder where the JPEGs should be saved." },
-      { status: 400 },
-    );
+  if (!readLocalSettings().outputFolder?.trim()) {
+    return Response.json({ error: DESTINATION_REQUIRED }, { status: 400 });
   }
   const blocked = await startBlocker(model.id, targetCount);
   if (blocked) {
     return Response.json({ error: blocked }, { status: 400 });
   }
 
-  const safetyCap = targetCount * SAFETY_MULTIPLIER;
+  const safetyCap = attemptBudget(targetCount);
   const variety = clampVariety(Number(body?.variety ?? 1));
   const creative = parseCreative(body);
-  const scenes = await planThemeScenes({ brief, count: safetyCap, variety, creative });
+  const direct = body?.customTheme === true && variety <= DIRECT_VARIETY;
+  const chunk = direct ? safetyCap : Math.min(SCENE_CHUNK, safetyCap);
+  const scenes = direct
+    ? [brief.themeEn]
+    : await planThemeScenes({ brief, count: chunk, variety, creative });
   const plan = buildPlan({
     brief,
     modelId: model.id,
-    safetyCap,
+    safetyCap: chunk,
     scenes,
-    variety,
+    variety: direct ? 0 : variety,
     creative,
+    directText: direct ? brief.themeEn : undefined,
   });
   const outputFolder = readLocalSettings().outputFolder;
   const id = crypto.randomUUID();

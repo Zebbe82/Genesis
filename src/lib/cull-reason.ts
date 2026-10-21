@@ -16,3 +16,15 @@ export function shownCullReason(reason: string | null | undefined): string {
   }
   return text;
 }
+
+/** A keep never shows a rejection sentence. Manual keeps say they were kept by hand. */
+export function displayedReason(image: {
+  verdict: string;
+  verdictSource?: string | null;
+  reason?: string | null;
+}): string {
+  if (image.verdict === "keep") {
+    return image.verdictSource === "override" ? "Kept manually." : CLEAR_KEEP_REASON;
+  }
+  return shownCullReason(image.reason);
+}

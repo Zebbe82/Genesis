@@ -1,7 +1,8 @@
 import sharp from "sharp";
 import { creativeReviewLines, parseCreative, type CreativeControls } from "./creative";
 import type { Brief, CullDefect } from "./types";
-import { chatText, cullModelId, extractJson, isOpenRouterCreditError } from "./openrouter";
+import { chatTextFailover, extractJson, isOpenRouterCreditError } from "./openrouter";
+import { cullChainFor } from "./models";
 import { CLEAR_KEEP_REASON, isParserMiss } from "./cull-reason";
 import { cullChecklistPrompt, cullModuleById, type CullModule } from "./cull-checklist";
 
@@ -198,7 +199,7 @@ function decide(
   fullText: string,
 ): { verdict: "keep" | "reject"; reason: string } | null {
   if (verdict === "keep") {
-    return { verdict: "keep", reason: plainCustomerReason(reason) ?? CLEAR_KEEP_REASON };
+    return { verdict: "keep", reason: CLEAR_KEEP_REASON };
   }
   if (verdict !== "reject") return null;
   if (UNSURE.test(reason)) return { verdict: "keep", reason: CLEAR_KEEP_REASON };
@@ -265,14 +266,11 @@ export async function reviewImage(
   creativeInput?: Parameters<typeof parseCreative>[0],
 ): Promise<ReviewResult> {
   const preview = await sharp(jpeg, { failOn: "none" })
-    .resize({ width: 1024, height: 1024, fit: "inside", withoutEnlargement: true })
-    .jpeg({ quality: 80 })
+    .resize({ width: 1400, height: 1400, fit: "inside", withoutEnlargement: false })
+    .jpeg({ quality: 88 })
     .toBuffer();
-  // Primary vision model is GPT-5.6 Luna (openai/gpt-5.6-luna). cullModelId
-  // falls back to Qwen3 VL, Claude Haiku, then Gemini Flash Lite.
-  const model = await cullModelId();
-
   const creative: CreativeControls = parseCreative(creativeInput);
+  const models = cullChainFor(creative.people);
   const user = [
     `Requested theme: ${brief.themeEn || brief.themeIt}.`,
     "Reject the image when it does not depict or relate to that theme.",
@@ -287,16 +285,17 @@ export async function reviewImage(
   ].join(" ");
 
   try {
-    const text = await chatText({
+    const text = await chatTextFailover({
+      models,
       system: cullChecklistPrompt(),
-      model,
       temperature: 0,
       maxTokens: 420,
+      timeoutMs: 45_000,
       user: [
         { type: "text", text: user },
         {
           type: "image_url",
-          image_url: { url: `data:image/jpeg;base64,${preview.toString("base64")}` },
+          image_url: { url: `data:image/jpeg;base64,${preview.toString("base64")}`, detail: "high" },
         },
       ],
     });

@@ -109,7 +109,10 @@ export function cullChecklistPrompt(): string {
   ).join("\n\n");
   const ids = CULL_MODULES.map((module) => module.id).join(", ");
 
-  return `You are a strict microstock image reviewer.
+  return `HAND & FINGER ANATOMY INSPECTION
+If any visible hand or person has deformed hands, fused or melted fingers, the wrong finger count (fewer than 5 or more than 5 visible fingers when the full hand is shown), impossible wrist or joint angles, or a mangled grip on an object, the verdict MUST be "reject".
+
+You are a strict microstock image reviewer.
 Return JSON only. No markdown. No extra keys.
 {"verdict":"keep" or "reject","reason":"one short English sentence","defects":[{"id":"one of: ${ids}","reason":"one short English sentence"}]}
 The verdict may also be tieni, scarta, sì, or no. There is no third outcome.

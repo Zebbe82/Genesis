@@ -1,15 +1,19 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { genesisBridge } from "@/lib/desktop";
 
 export function OutputFolderBar({
   folder,
   onFolder,
+  invalid = false,
+  promptToken = 0,
 }: {
   folder: string | null;
   onFolder: (folder: string) => void;
+  invalid?: boolean;
+  promptToken?: number;
 }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -43,6 +47,13 @@ export function OutputFolderBar({
     }
   }
 
+  useEffect(() => {
+    if (promptToken < 1) return;
+    void choose();
+    // choose is stable enough for an explicit picker prompt
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [promptToken]);
+
   async function open() {
     if (!folder) return;
     const bridge = genesisBridge();
@@ -56,8 +67,9 @@ export function OutputFolderBar({
   }
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className={invalid ? "flex flex-col gap-2 rounded-xl border border-red-500 p-2" : "flex flex-col gap-2"}>
       <span className="text-sm font-medium">Destination folder</span>
+      {invalid ? <p className="text-sm text-red-300">Please select a destination folder before starting the batch.</p> : null}
       {folder ? (
         <p className="break-all text-sm text-muted-foreground">{folder}</p>
       ) : (

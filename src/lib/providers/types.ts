@@ -8,6 +8,7 @@ export type GenerateImageRequest = {
   aspectRatio: string;
   resolution?: string;
   quality?: string;
+  signal?: AbortSignal;
 };
 
 export type ImageProvider = {

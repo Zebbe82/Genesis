@@ -21,12 +21,15 @@ export function batchProgress(job: JobView, folder: string | null): { percent: n
   const saved = upscaled;
   const rejectNote = rejected > 0 ? ` (${rejected} rejected)` : "";
   const generating = job.status === "running";
-  const generationDone = !generating && job.keptCount >= job.targetCount;
-  const generationDetail = generating
-    ? `${job.keptCount} / ${job.targetCount} kept${rejectNote} — Generating...`
-    : generationDone
-      ? `${job.targetCount} / ${job.targetCount} kept — Completed`
-      : `${job.keptCount} / ${job.targetCount} kept${rejectNote} — ${job.status === "failed" ? "Stopped" : "Finished"}`;
+  const stopped = job.status === "stopped";
+  const generationDone = !generating && !stopped && job.keptCount >= job.targetCount;
+  const generationDetail = stopped
+    ? "Batch stopped by user"
+    : generating
+      ? `${job.keptCount} / ${job.targetCount} kept${rejectNote} — Generating...`
+      : generationDone
+        ? `${job.targetCount} / ${job.targetCount} kept — Completed`
+        : `${job.keptCount} / ${job.targetCount} kept${rejectNote} — ${job.status === "failed" ? "Stopped" : "Finished"}`;
 
   let keywordDetail = "Waiting for kept images";
   let keywordState: StageState = "wait";
@@ -77,7 +80,7 @@ export function batchProgress(job: JobView, folder: string | null): { percent: n
   return {
     percent,
     stages: [
-      { title: "Generation & QA Culling", detail: generationDetail, state: generating ? "run" : "done" },
+      { title: "Generation & QA Culling", detail: generationDetail, state: generating ? "run" : stopped ? "wait" : "done" },
       { title: "PhotoKeyworder Metadata", detail: keywordDetail, state: keywordState },
       { title: "4x GPU Upscaling", detail: upscaleDetail, state: upscaleState },
       { title: "Saved to Folder", detail: `${saved} / ${saveDenom} saved to ${place}`, state: saveState },
@@ -89,8 +92,7 @@ export function imageStep(image: JobImage, job: JobView): string | null {
   if (image.verdict !== "keep") return null;
   const kept = job.images.filter((item) => item.verdict === "keep");
   if (!keywordedImage(image)) {
-    const first = kept.find((item) => !keywordedImage(item));
-    if (job.keywordStatus === "running" && first?.id === image.id) return "Keywording in progress...";
+    if (job.keywordStatus === "running") return "Keywording in progress...";
     return "Waiting for keywords";
   }
   if (!image.agencyReady) {

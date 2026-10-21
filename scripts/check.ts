@@ -9,13 +9,18 @@ import { batchProgress } from "../src/lib/pipeline";
 import { buildPlan, localAxes, promptForKeptCount } from "../src/lib/planner";
 import { engineFileRel, fitToRatio } from "../src/lib/crop";
 import { CULL_MODULES, cullChecklistPrompt } from "../src/lib/cull-checklist";
-import { CLEAR_KEEP_REASON, shownCullReason } from "../src/lib/cull-reason";
+import { CLEAR_KEEP_REASON, displayedReason, shownCullReason } from "../src/lib/cull-reason";
 import { createJob, getImageRow, getJobRow, healParserMisses, insertImage, saveImageAgency, toJobView } from "../src/lib/db";
 import { imageProvider, imageProviders } from "../src/lib/providers";
 import {
   CULL_MODEL_FALLBACKS,
   CULL_MODEL_PREFERRED,
   CULL_USD_PER_CHECK,
+  MAX_TARGET,
+  PEOPLE_CULL_CHAIN,
+  attemptBudget,
+  cullChainFor,
+  cullModelLabel,
   DEFAULT_MODEL_ID,
   MODELS,
   estimateCost,
@@ -28,7 +33,9 @@ import {
 } from "../src/lib/models";
 import {
   OPENROUTER_CREDIT_MESSAGE,
+  TEMPORARY_PROVIDER_MESSAGE,
   imageRetryDelayMs,
+  providerBackoffMs,
   openRouterAuthFailure,
   openRouterCreditMessage,
   outputResolution,
@@ -36,8 +43,10 @@ import {
 import {
   PHOTOKEYWORDER_CREDIT_MESSAGE,
   PHOTOKEYWORDER_INVALID_KEY,
+  PK_RETRY_DELAYS_MS,
   compoundKeywordsValue,
   photoKeyworderAuthFailure,
+  shapeKeywords,
 } from "../src/lib/photokeyworder";
 import { interpretReview, settleReview } from "../src/lib/qa";
 import { beginUpscale, currentUpscale, endUpscale } from "../src/lib/upscale-progress";
@@ -46,8 +55,10 @@ import { redactSecrets } from "../src/lib/redact";
 import { clearSecret, saveSecrets, secretStatus } from "../src/lib/secrets";
 import { clampLongSide, explicitAspectRatio } from "../src/lib/ratios";
 import {
+  PK_CONCURRENCY,
   PROMPT_REJECT_LIMIT,
   UPSCALE_LANES,
+  USER_STOP_MESSAGE,
   conceptCursor,
   generationWidth,
   nextUpscaleLanes,
@@ -60,6 +71,9 @@ import {
   updateLocalSettings,
 } from "../src/lib/settings";
 import { simulateImage } from "../src/lib/simulate";
+import { parseCreative } from "../src/lib/creative";
+import { DIRECT_VARIETY } from "../src/lib/scene-plan";
+import { DESTINATION_REQUIRED } from "../src/lib/user-messages";
 import { CUSTOM_THEME, lottoSubject, stockBrief, themeChoices, wantsIllustration } from "../src/lib/themes";
 import { scenesForTheme } from "../src/lib/theme-scenes";
 import { writeStockMetadata } from "../src/lib/metadata";
@@ -254,7 +268,9 @@ assert.equal(resolveModelId("black-forest-labs/flux-3-image"), DEFAULT_MODEL_ID)
 assert.equal(resolveModelId(DEFAULT_MODEL_ID), DEFAULT_MODEL_ID);
 assert.equal(compoundKeywordsValue(false), "0");
 assert.equal(compoundKeywordsValue(true), "1");
-assert.equal(themeChoices().at(-1)?.it, "Custom");
+assert.equal(themeChoices()[0]?.it, "Custom Theme / Prompt");
+const themeLabels = themeChoices().slice(1).map((theme) => theme.it);
+assert.deepEqual(themeLabels, [...themeLabels].sort((left, right) => left.localeCompare(right, "en")));
 assert.equal(lottoSubject("Christmas", "ignored"), "Christmas");
 assert.equal(lottoSubject(CUSTOM_THEME, "  market at dusk  "), "market at dusk");
 assert.equal(/mi servono/i.test(lottoSubject("Christmas", "")), false);
@@ -527,6 +543,39 @@ assert.equal(imageRetryDelayMs(null, 1), 4000);
 assert.equal(imageRetryDelayMs(null, 2), 8000);
 assert.equal(imageRetryDelayMs("120", 0), 30000);
 assert.equal(imageRetryDelayMs("2", 0), 2000);
+assert.equal(PK_CONCURRENCY, 10);
+assert.deepEqual([...PK_RETRY_DELAYS_MS], [2000, 4000, 7000]);
+assert.equal(providerBackoffMs(0), 1500);
+assert.equal(providerBackoffMs(1), 3000);
+assert.equal(DIRECT_VARIETY, 0.15);
+assert.equal(USER_STOP_MESSAGE, "Batch stopped by user");
+assert.equal(DESTINATION_REQUIRED, "Please select a destination folder before starting the batch.");
+assert.equal(TEMPORARY_PROVIDER_MESSAGE.includes("{"), false);
+assert.deepEqual(shapeKeywords(["red apple", "Apple", "linen"], false), ["red", "apple", "linen"]);
+assert.equal(shapeKeywords(["red apple", "linen cloth"], true).length, 2);
+const directPlan = buildPlan({
+  brief: {
+    themeIt: "ceramic mugs on linen",
+    themeEn: "ceramic mugs on linen",
+    photoCount: 4,
+    illustrationCount: 0,
+    ratios: [{ ratio: "3:2", count: 4 }],
+    frames: false,
+    centralCopyspace: false,
+    noText: true,
+    notes: [],
+  },
+  modelId: DEFAULT_MODEL_ID,
+  safetyCap: 4,
+  scenes: ["ceramic mugs on linen"],
+  variety: 0,
+  directText: "ceramic mugs on linen",
+  creative: parseCreative({ visualStyle: "photo", lighting: "golden", framing: "flatlay", people: "none", copySpace: "side" }),
+});
+assert.match(directPlan[0]?.prompt ?? "", /^ceramic mugs on linen/);
+assert.match(directPlan[1]?.prompt ?? "", /^ceramic mugs on linen/);
+assert.match(directPlan[0]?.prompt ?? "", /No people/);
+assert.match(directPlan[0]?.prompt ?? "", /copy space/i);
 assert.equal(getModel("recraft/recraft-v4.1-flash")?.usdPerImage, 0.007);
 assert.equal(getModel("black-forest-labs/flux-3-image-klein")?.usdPerImage, 0.008);
 assert.equal(generationTier(getModel("black-forest-labs/flux-3-image-klein")), "1K");
@@ -539,11 +588,45 @@ assert.equal(getModel("qwen/qwen-image-2.1-turbo")?.usdPerImage, 0.018);
 assert.equal(getModel("google/gemini-2.5-flash-image")?.name, "Nano Banana");
 assert.equal(getModel("google/gemini-2.5-flash-image")?.usdPerImage, 0.039);
 assert.equal(getModel("google/gemini-2.5-flash-image")?.priceIsEstimate, true);
+assert.equal(MAX_TARGET, 1000);
+assert.equal(attemptBudget(1), 11);
+assert.equal(attemptBudget(25), 75);
+assert.equal(attemptBudget(500), 1500);
+assert.deepEqual([...cullChainFor("auto")], [
+  "google/gemini-3.8-flash",
+  "openai/gpt-5.4-mini",
+  "qwen/qwen3-vl-235b-a22b-instruct",
+  "openai/gpt-5.6-luna",
+  "anthropic/claude-haiku-5.5",
+]);
+assert.deepEqual([...cullChainFor("with")], [...cullChainFor("auto")]);
+assert.deepEqual([...cullChainFor("with_people")], [...cullChainFor("auto")]);
+assert.deepEqual([...cullChainFor("none")], [
+  "openai/gpt-5.6-luna",
+  "google/gemini-3.8-flash",
+  "qwen/qwen3-vl-235b-a22b-instruct",
+]);
+assert.deepEqual([...cullChainFor("no_people")], [...cullChainFor("none")]);
+assert.equal(cullModelLabel("auto"), "Gemini 3.8 Flash");
+assert.equal(cullModelLabel("none"), "GPT-5.6 Luna");
+assert.match(cullChecklistPrompt(), /HAND & FINGER ANATOMY INSPECTION/);
+assert.match(cullChecklistPrompt(), /MUST be "reject"/);
+assert.equal(
+  displayedReason({ verdict: "keep", verdictSource: "qa", reason: "A person or a hand is visible." }),
+  "No problem found.",
+);
+assert.equal(
+  displayedReason({ verdict: "keep", verdictSource: "override", reason: "A person or a hand is visible." }),
+  "Kept manually.",
+);
+assert.equal(
+  interpretReview('{"verdict":"keep","reason":"A person or a hand is visible in the frame."}')?.reason,
+  CLEAR_KEEP_REASON,
+);
 assert.equal(CULL_MODEL_PREFERRED, "openai/gpt-5.6-luna");
 assert.deepEqual([...CULL_MODEL_FALLBACKS], [
+  "google/gemini-3.8-flash",
   "qwen/qwen3-vl-235b-a22b-instruct",
-  "anthropic/claude-haiku-5.5",
-  "google/gemini-3.1-flash-lite",
 ]);
 assert.equal(CULL_USD_PER_CHECK, 0.0004);
 assert.equal(MODELS.length, 8);
