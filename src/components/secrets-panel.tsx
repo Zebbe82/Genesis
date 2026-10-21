@@ -38,7 +38,7 @@ export function SecretsPanel({ onSaved }: { onSaved: () => void }) {
       if (value) body[field.id] = value;
     }
     if (Object.keys(body).length === 0) {
-      setError("Incolla almeno una chiave da salvare.");
+      setError("Paste at least one key to save.");
       return;
     }
     setSaving(true);
@@ -52,15 +52,15 @@ export function SecretsPanel({ onSaved }: { onSaved: () => void }) {
       });
       const payload = (await response.json()) as Saved & { error?: string };
       if (!response.ok) {
-        setError(payload.error ?? "Non sono riuscito a salvare le chiavi.");
+        setError(payload.error ?? "Could not save the keys.");
         return;
       }
       setSaved(payload);
       setValues({ openrouter: "", photokeyworder: "" });
-      setNotice("Salvate su questo computer. Non le mostro più.");
+      setNotice("Saved on this computer. It will not be shown again.");
       onSaved();
     } catch {
-      setError("Non sono riuscito a salvare le chiavi.");
+      setError("Could not save the keys.");
     } finally {
       setSaving(false);
     }
@@ -73,7 +73,7 @@ export function SecretsPanel({ onSaved }: { onSaved: () => void }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Chiavi</CardTitle>
+        <CardTitle>OpenRouter API Key</CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <details
@@ -81,24 +81,24 @@ export function SecretsPanel({ onSaved }: { onSaved: () => void }) {
           onToggle={(event) => setOpen((event.currentTarget as HTMLDetailsElement).open)}
         >
           <summary className="cursor-pointer text-sm">
-            {ready ? "Salvata su questo computer" : "Chiave OpenRouter"}
+            {ready ? "Saved on this computer" : "OpenRouter API Key"}
           </summary>
           <div className="mt-4 flex flex-col gap-4">
         <p className="text-sm leading-6 text-muted-foreground">
-          OpenRouter paga generazione e cernita. La chiave resta nel profilo utente di questo computer.
+          OpenRouter pays for generation and culling. The key stays in this computer's user profile.
         </p>
-        {saved == null ? <p className="text-sm">Controllo la chiave salvata…</p> : null}
+        {saved == null ? <p className="text-sm">Checking the saved key…</p> : null}
         {fields.map((field) => (
           <div key={field.id} className="flex flex-col gap-2">
             <Label htmlFor={`secret-${field.id}`}>{field.label}</Label>
             <p className="text-sm text-muted-foreground">{field.hint}</p>
-            {saved?.[field.id] ? <p className="text-sm">Salvata su questo computer.</p> : null}
+            {saved?.[field.id] ? <p className="text-sm">Saved on this computer.</p> : null}
             <Input
               id={`secret-${field.id}`}
               type="password"
               autoComplete="off"
               spellCheck={false}
-              placeholder={saved?.[field.id] ? "Incolla una chiave nuova per sostituirla" : "Incolla la chiave"}
+              placeholder={saved?.[field.id] ? "Paste a new key to replace it" : "Paste the key"}
               value={values[field.id]}
               onChange={(event) =>
                 setValues((current) => ({ ...current, [field.id]: event.target.value }))
@@ -108,13 +108,13 @@ export function SecretsPanel({ onSaved }: { onSaved: () => void }) {
         ))}
         {missing.length > 0 && saved ? (
           <p className="text-sm text-destructive">
-            Manca {missing.map((field) => field.label).join(" e ")}. Il lotto non parte.
+            Missing {missing.map((field) => field.label).join(" and ")}. The batch will not start.
           </p>
         ) : null}
         {error ? <p className="text-sm text-destructive">{error}</p> : null}
         {notice ? <p className="text-sm">{notice}</p> : null}
         <Button type="button" className="h-10 w-full" disabled={saving} onClick={() => void save()}>
-          {saving ? "Salvo…" : "Salva le chiavi"}
+          {saving ? "Saving…" : "Save key"}
         </Button>
           </div>
         </details>

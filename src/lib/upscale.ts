@@ -8,9 +8,9 @@ import { writeStockMetadata } from "./metadata";
 export const UPSCALE_MODEL = "4xNomos8kSC";
 
 export const VULKAN_MISSING =
-  "Manca vulkan-1.dll. Serve il driver Vulkan della scheda video. Il JPEG piccolo non è il file per l'agenzia.";
+  "vulkan-1.dll is missing. Install the graphics card's Vulkan driver. The small JPEG is not the agency file.";
 
-export const NOT_THE_AGENCY_FILE = "Il JPEG piccolo non è il file per l'agenzia.";
+export const NOT_THE_AGENCY_FILE = "The small JPEG is not the agency file.";
 
 const DLL_NOT_FOUND = 0xc0000135;
 
@@ -30,7 +30,7 @@ export function modelFolderName(dir: string): string {
 export function upscaleArgs(inputPng: string, outputPng: string, modelsDir: string): string[] {
   if (!modelFolderName(modelsDir).includes("models")) {
     throw new UpscaleError(
-      `La cartella del modello deve contenere "models" nel nome. ${NOT_THE_AGENCY_FILE}`,
+      `The model folder name must contain "models". ${NOT_THE_AGENCY_FILE}`,
     );
   }
   const args = ["-i", inputPng, "-o", outputPng, "-z", "4", "-m", modelsDir, "-n", UPSCALE_MODEL];
@@ -85,8 +85,8 @@ export function describeUpscaleExit(code: number | null, stderr: string): string
   if (isVulkanFailure(code, stderr)) return VULKAN_MISSING;
   const detail = stderr.replace(/\s+/g, " ").trim().slice(0, 160);
   return detail
-    ? `Ingrandimento locale non riuscito: ${detail} ${NOT_THE_AGENCY_FILE}`
-    : `Ingrandimento locale non riuscito. ${NOT_THE_AGENCY_FILE}`;
+    ? `Local upscale failed: ${detail} ${NOT_THE_AGENCY_FILE}`
+    : `Local upscale failed. ${NOT_THE_AGENCY_FILE}`;
 }
 
 type UpscalerLayout = {
@@ -98,7 +98,7 @@ type UpscalerLayout = {
 
 export function upscalerLayout(root = process.env.LOTTO_UPSCALER_DIR?.trim() || ""): UpscalerLayout {
   if (!root) {
-    throw new UpscaleError(`Manca l'upscaler dentro Genesis. ${NOT_THE_AGENCY_FILE}`);
+    throw new UpscaleError(`The upscaler is missing inside Genesis. ${NOT_THE_AGENCY_FILE}`);
   }
   const resolved = path.resolve(root);
   return {
@@ -113,14 +113,14 @@ function assertBundled(layout: UpscalerLayout): void {
   const modelBin = path.join(layout.models, `${UPSCALE_MODEL}.bin`);
   const modelParam = path.join(layout.models, `${UPSCALE_MODEL}.param`);
   if (!fs.existsSync(layout.exe) || !fs.existsSync(layout.dll)) {
-    throw new UpscaleError(`Manca l'upscaler dentro Genesis. ${NOT_THE_AGENCY_FILE}`);
+    throw new UpscaleError(`The upscaler is missing inside Genesis. ${NOT_THE_AGENCY_FILE}`);
   }
   if (!fs.existsSync(modelBin) || !fs.existsSync(modelParam)) {
-    throw new UpscaleError(`Manca il modello ${UPSCALE_MODEL} dentro Genesis. ${NOT_THE_AGENCY_FILE}`);
+    throw new UpscaleError(`The ${UPSCALE_MODEL} model is missing inside Genesis. ${NOT_THE_AGENCY_FILE}`);
   }
   if (!modelFolderName(layout.models).includes("models")) {
     throw new UpscaleError(
-      `La cartella del modello deve contenere "models" nel nome. ${NOT_THE_AGENCY_FILE}`,
+      `The model folder name must contain "models". ${NOT_THE_AGENCY_FILE}`,
     );
   }
 }
@@ -142,7 +142,7 @@ function runUpscayl(exe: string, args: string[]): Promise<{ code: number | null;
     const timer = setTimeout(
       () => {
         child.kill();
-        reject(new UpscaleError(`Ingrandimento locale scaduto. ${NOT_THE_AGENCY_FILE}`));
+        reject(new UpscaleError(`Local upscale timed out. ${NOT_THE_AGENCY_FILE}`));
       },
       20 * 60 * 1000,
     );
@@ -153,10 +153,10 @@ function runUpscayl(exe: string, args: string[]): Promise<{ code: number | null;
     child.on("error", (error: NodeJS.ErrnoException) => {
       clearTimeout(timer);
       if (error.code === "ENOENT") {
-        reject(new UpscaleError(`Manca l'upscaler dentro Genesis. ${NOT_THE_AGENCY_FILE}`));
+        reject(new UpscaleError(`The upscaler is missing inside Genesis. ${NOT_THE_AGENCY_FILE}`));
         return;
       }
-      reject(new UpscaleError(`Ingrandimento locale non riuscito. ${NOT_THE_AGENCY_FILE}`));
+      reject(new UpscaleError(`Local upscale failed. ${NOT_THE_AGENCY_FILE}`));
     });
     child.on("close", (code) => {
       clearTimeout(timer);
@@ -192,7 +192,7 @@ export async function upscaleToAgency(
     const failure = describeUpscaleExit(result.code, result.stderr);
     if (failure) throw new UpscaleError(failure);
     if (!fs.existsSync(outputPng)) {
-      throw new UpscaleError(`Ingrandimento locale senza file in uscita. ${NOT_THE_AGENCY_FILE}`);
+      throw new UpscaleError(`Local upscale produced no output file. ${NOT_THE_AGENCY_FILE}`);
     }
     const after = await sharp(outputPng, { failOn: "none" }).metadata();
     if (after.width !== width * 4 || after.height !== height * 4) {

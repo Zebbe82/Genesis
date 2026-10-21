@@ -10,12 +10,12 @@ const sans = Source_Sans_3({
 
 export const metadata: Metadata = {
   title: "Genesis",
-  description: "Lotti di immagini stock: tema, generazione, cernita e keywording.",
+  description: "Stock image batches: theme, generation, culling, and keywording.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="it" className={`${sans.variable} dark h-full antialiased`}>
+    <html lang="en" className={`${sans.variable} dark h-full antialiased`}>
       <body className="flex min-h-full flex-col bg-background text-foreground">
         <AppFrame>{children}</AppFrame>
       </body>

@@ -172,7 +172,7 @@ async function runJob(jobId: string): Promise<void> {
     if (row.simulation) {
       updateJob(jobId, {
         status: "failed",
-        error: "Questo lotto non può continuare.",
+        error: "This batch cannot continue.",
       });
       return;
     }
@@ -204,15 +204,15 @@ async function runJob(jobId: string): Promise<void> {
       updateJob(jobId, {
         status: "failed",
         error: provider
-          ? `Manca la chiave ${provider.label}.`
-          : "Questo modello non ha un provider.",
+          ? `The ${provider.label} API key is missing.`
+          : "This model has no provider.",
       });
       return;
     }
     if (!openRouterConfigured()) {
       updateJob(jobId, {
         status: "failed",
-        error: "Manca la chiave OpenRouter per la cernita.",
+        error: "The OpenRouter API key is missing, so culling cannot run.",
       });
       return;
     }
@@ -264,7 +264,7 @@ async function runJob(jobId: string): Promise<void> {
       }
       if (attempt.error || !attempt.jpeg || !attempt.relative) {
         batchErrors += 1;
-        lastError = attempt.error ?? "Generazione fallita";
+        lastError = attempt.error ?? "Generation failed";
         insertImage({
           id: attempt.id,
           jobId,
@@ -283,7 +283,13 @@ async function runJob(jobId: string): Promise<void> {
       }
 
       try {
-        const review = await reviewImage(attempt.jpeg, brief);
+        const review = await reviewImage(attempt.jpeg, brief, {
+          visualStyle: row.visual_style,
+          lighting: row.lighting,
+          framing: row.framing,
+          people: row.people,
+          copySpace: row.copy_space,
+        });
         insertImage({
           id: attempt.id,
           jobId,
@@ -304,7 +310,7 @@ async function runJob(jobId: string): Promise<void> {
         batchErrors += 1;
         lastError = isOpenRouterCreditError(error)
           ? OPENROUTER_CREDIT_MESSAGE
-          : clientError(error, "Generazione fallita");
+          : clientError(error, "Generation failed");
         if (lastError === OPENROUTER_CREDIT_MESSAGE) creditStop = true;
         insertImage({
           id: attempt.id,
@@ -335,7 +341,7 @@ async function runJob(jobId: string): Promise<void> {
     if (consecutiveErrors >= 3) {
       updateJob(jobId, {
         status: "failed",
-        error: lastError || "Generazione fallita",
+        error: lastError || "Generation failed",
       });
       return;
     }
@@ -386,7 +392,7 @@ async function generateAttempt(input: {
   } catch (error) {
     return {
       id: imageId,
-      error: clientError(error, "Generazione fallita"),
+      error: clientError(error, "Generation failed"),
       relative: null,
       jpeg: null,
       cropped: false,
@@ -492,7 +498,7 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
     if (!photoKeyworderConfigured()) {
       updateJob(jobId, {
         keywordStatus: "failed",
-        keywordError: "Manca il token PhotoKeyworder.",
+        keywordError: "The PhotoKeyworder API key is missing.",
       });
       return;
     }
@@ -515,7 +521,7 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
       const stored = getImageRow(image.id);
       if (!stored?.file_rel) {
         failed += 1;
-        lastError = "File mancante";
+        lastError = "File missing";
         continue;
       }
       const absolute = absoluteImagePath(stored.file_rel);
@@ -564,7 +570,7 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
             rememberPhotoKeyworderCredits(0);
             break;
           }
-          lastError = clientError(error, "Keywording fallito");
+          lastError = clientError(error, "Keywording failed");
           continue;
         }
       }
@@ -599,7 +605,7 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
     if (images.length === 0) {
       updateJob(jobId, {
         keywordStatus: "failed",
-        keywordError: "Nessuna immagine tenuta da mandare a PhotoKeyworder.",
+        keywordError: "No kept images to send to PhotoKeyworder.",
         keywordCredits: credits,
       });
       return;
@@ -625,7 +631,7 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
 
     updateJob(jobId, {
       keywordStatus: ok > 0 ? "partial" : "failed",
-      keywordError: creditBlocked ? PK_EMPTY : redactSecrets(lastError).slice(0, 400) || "Keywording incompleto.",
+      keywordError: creditBlocked ? PK_EMPTY : redactSecrets(lastError).slice(0, 400) || "Keywording is incomplete.",
       keywordCredits: creditBlocked ? (credits ?? 0) : credits,
     });
   } finally {

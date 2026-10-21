@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { exiftool } from "exiftool-vendored";
 import { parseOrderLocally, constraintSentences } from "../src/lib/brief";
 import { conceptFromKey, conceptOf, conceptsConflict } from "../src/lib/concepts";
+import { batchProgress } from "../src/lib/pipeline";
 import { buildPlan, localAxes, promptForKeptCount } from "../src/lib/planner";
 import { engineFileRel, fitToRatio } from "../src/lib/crop";
 import { CULL_MODULES, cullChecklistPrompt } from "../src/lib/cull-checklist";
@@ -163,27 +164,26 @@ assert.equal(
 );
 const fingers = interpretReview('{"verdict":"reject","reason":"extra fingers on the left hand"}');
 assert.equal(fingers?.verdict, "reject");
-assert.match(fingers?.reason ?? "", /dita/);
-assert.equal(customerEnglish.test(fingers?.reason ?? ""), false);
+assert.equal(fingers?.reason, "There are extra or missing fingers.");
 const loose = interpretReview('{"verdetto":"scarta","motivo":"La mano ha sei dita."}');
 assert.equal(loose?.verdict, "reject");
-assert.match(loose?.reason ?? "", /sei dita/);
-assert.equal(customerEnglish.test(loose?.reason ?? ""), false);
+assert.equal(loose?.reason, "There are extra or missing fingers.");
 const prose = interpretReview("No. Manca il bordo sul lato sinistro.");
 assert.equal(prose?.verdict, "reject");
-assert.match(prose?.reason ?? "", /bordo/);
-assert.equal(customerEnglish.test(prose?.reason ?? ""), false);
+assert.equal(prose?.reason, "The border is missing on one or more sides.");
 const messy = interpretReview("verdetto: scarta\nmotivo: Il viso è deformato.");
 assert.equal(messy?.verdict, "reject");
-assert.match(messy?.reason ?? "", /viso/);
+assert.equal(messy?.reason, "The face is distorted.");
 assert.equal(interpretReview("non capisco questa risposta"), null);
 assert.equal(
   shownCullReason("Cernita non riuscita: Verdetto incompleto"),
   CLEAR_KEEP_REASON,
 );
-assert.equal(shownCullReason("La mano ha sei dita."), "La mano ha sei dita.");
-const baton = "La bacchetta è sospesa, non appoggia sul leggio.";
-const batonReview = interpretReview(`{"verdict":"reject","reason":"${baton}"}`);
+assert.equal(shownCullReason("There are extra or missing fingers."), "There are extra or missing fingers.");
+const baton = "The baton is floating and does not rest on the music stand.";
+const batonReview = interpretReview(
+  '{"verdict":"reject","reason":"La bacchetta è sospesa, non appoggia sul leggio."}',
+);
 assert.equal(batonReview?.verdict, "reject");
 assert.equal(batonReview?.reason, baton);
 assert.equal(batonReview?.defects[0]?.id, "sospesi");
@@ -214,32 +214,30 @@ const offTheme = interpretReview(
   '{"verdict":"reject","reason":"The image is off-theme and not about the theme"}',
 );
 assert.equal(offTheme?.verdict, "reject");
-assert.match(offTheme?.reason ?? "", /tema/);
+assert.match(offTheme?.reason ?? "", /requested theme/);
 assert.equal(offTheme?.defects[0]?.id, "tema");
 const misplaced = interpretReview(
   '{"verdict":"reject","reason":"A beach umbrella is out of place on the dining table"}',
 );
 assert.equal(misplaced?.verdict, "reject");
-assert.match(misplaced?.reason ?? "", /fuori posto/);
+assert.match(misplaced?.reason ?? "", /out of place/);
 assert.equal(misplaced?.defects[0]?.id, "coerenza");
 const croppedHead = interpretReview(
   '{"verdict":"reject","reason":"The head is cut off by the top edge in a medium shot"}',
 );
 assert.equal(croppedHead?.verdict, "reject");
-assert.match(croppedHead?.reason ?? "", /testa/);
+assert.match(croppedHead?.reason ?? "", /head is cut off/);
 assert.equal(croppedHead?.defects[0]?.id, "inquadratura");
 const batonEnglish = interpretReview(
   '{"verdict":"reject","reason":"the conductor baton is floating in front of the music stand"}',
 );
 assert.equal(batonEnglish?.verdict, "reject");
 assert.equal(batonEnglish?.reason, baton);
-assert.equal(customerEnglish.test(batonEnglish?.reason ?? ""), false);
 const piano = interpretReview(
   '{"verdict":"reject","reason":"the piano black keys do not follow the real pattern"}',
 );
 assert.equal(piano?.verdict, "reject");
-assert.equal(piano?.reason, "I tasti neri del pianoforte non seguono lo schema giusto.");
-assert.equal(customerEnglish.test(piano?.reason ?? ""), false);
+assert.equal(piano?.reason, "The piano's black keys do not follow the real pattern.");
 assert.equal(engineFileRel("jobs/a/img.jpg"), "jobs/a/img-engine.jpg");
 assert.equal(engineFileRel("jobs/a/img-agency.jpg").includes("4x"), false);
 assert.equal(currentUpscale("upscale-bar"), null);
@@ -256,10 +254,10 @@ assert.equal(resolveModelId("black-forest-labs/flux-3-image"), DEFAULT_MODEL_ID)
 assert.equal(resolveModelId(DEFAULT_MODEL_ID), DEFAULT_MODEL_ID);
 assert.equal(compoundKeywordsValue(false), "0");
 assert.equal(compoundKeywordsValue(true), "1");
-assert.equal(themeChoices().at(-1)?.it, "Personalizzato");
-assert.equal(lottoSubject("Natale", "ignorato"), "Natale");
-assert.equal(lottoSubject(CUSTOM_THEME, "  mercato al tramonto  "), "mercato al tramonto");
-assert.equal(/mi servono/i.test(lottoSubject("Natale", "")), false);
+assert.equal(themeChoices().at(-1)?.it, "Custom");
+assert.equal(lottoSubject("Christmas", "ignored"), "Christmas");
+assert.equal(lottoSubject(CUSTOM_THEME, "  market at dusk  "), "market at dusk");
+assert.equal(/mi servono/i.test(lottoSubject("Christmas", "")), false);
 assert.equal(/mi servono/i.test(stockBrief({
   themeIt: CUSTOM_THEME,
   customPrompt: "un mercato al tramonto",
@@ -268,7 +266,7 @@ assert.equal(/mi servono/i.test(stockBrief({
   illustration: false,
 }).themeIt), false);
 const formed = stockBrief({
-  themeIt: "Natale",
+  themeIt: "Christmas",
   customPrompt: "",
   targetCount: 25,
   ratio: "3:2",
@@ -340,9 +338,104 @@ for (const item of christmasScenes) {
 const dogScenes = scenesForTheme("a dog");
 assert.equal(dogScenes.length >= 25, true);
 for (const item of dogScenes) assert.match(item.scene, /a dog/);
-assert.equal(wantsIllustration("Natale", ""), false);
-assert.equal(wantsIllustration("Illustrazioni e vettori", ""), true);
+assert.equal(wantsIllustration("Christmas", ""), false);
+assert.equal(wantsIllustration("Illustrations & Vectors", ""), true);
+const lockedPlan = buildPlan({
+  brief: {
+    themeIt: "Christmas",
+    themeEn: "Christmas",
+    photoCount: 2,
+    illustrationCount: 0,
+    ratios: [{ ratio: "3:2", count: 2 }],
+    frames: false,
+    centralCopyspace: false,
+    noText: true,
+    notes: [],
+  },
+  modelId: "black-forest-labs/flux-3-image-klein",
+  safetyCap: 2,
+  variety: 1,
+  creative: {
+    visualStyle: "render3d",
+    lighting: "golden",
+    framing: "flatlay",
+    people: "none",
+    copySpace: "side",
+  },
+});
+for (const slot of lockedPlan) {
+  assert.equal(slot.style, "render3d");
+  assert.match(slot.prompt, /3D studio render/);
+  assert.match(slot.prompt, /golden hour/);
+  assert.match(slot.prompt, /flat lay/i);
+  assert.match(slot.prompt, /No people/);
+  assert.match(slot.prompt, /copy space/i);
+  assert.equal(/\b(child|children|person|people|family)\b/i.test(slot.prompt.split("No people")[0] ?? ""), false);
+}
 assert.equal(wantsIllustration(CUSTOM_THEME, "un'illustrazione di un gatto"), true);
+const progress = batchProgress(
+  {
+    id: "progress",
+    orderText: "Christmas",
+    targetCount: 6,
+    brief: {
+      themeIt: "Christmas",
+      themeEn: "Christmas",
+      photoCount: 6,
+      illustrationCount: 0,
+      ratios: [{ ratio: "3:2", count: 6 }],
+      frames: false,
+      centralCopyspace: false,
+      noText: true,
+      notes: [],
+    },
+    modelId: "black-forest-labs/flux-3-image-klein",
+    modelName: "FLUX 3 Klein",
+    autoKeyword: true,
+    safetyCap: 18,
+    status: "done",
+    keptCount: 6,
+    attemptCount: 6,
+    error: null,
+    keywordStatus: "running",
+    keywordError: null,
+    keywordCredits: null,
+    simulation: false,
+    longSide: 1500,
+    visualStyle: "photo",
+    lighting: "auto",
+    framing: "auto",
+    people: "auto",
+    copySpace: "auto",
+    outputFolder: "D:\\Stock\\Christmas",
+    createdAt: "",
+    updatedAt: "",
+    upscale: { done: 1, total: 6 },
+    images: Array.from({ length: 6 }, (_, index) => ({
+      id: `p${index}`,
+      slotIndex: index,
+      prompt: "Christmas",
+      style: "photo" as const,
+      requestedRatio: "3:2",
+      generateRatio: "3:2",
+      cropped: false,
+      verdict: "keep" as const,
+      verdictSource: "qa" as const,
+      reason: "No problem found.",
+      cullDefects: [],
+      title: index < 3 ? "Title" : null,
+      description: null,
+      keywords: index < 3 ? ["christmas"] : null,
+      agencyReady: index < 2,
+    })),
+  },
+  null,
+);
+assert.equal(progress.stages[0]?.detail, "6 / 6 kept — Completed");
+assert.equal(progress.stages[1]?.detail, "Keywording image 4 of 6...");
+assert.equal(progress.stages[2]?.detail, "Upscaling image 2 of 6...");
+assert.equal(progress.stages[3]?.detail, "2 / 6 saved to D:\\Stock\\Christmas");
+assert.equal(progress.percent, 54);
 assert.equal(getModel("recraft/recraft-v4.1-flash")?.role, "photo");
 const pourPlan = buildPlan({
   brief: {
@@ -457,16 +550,16 @@ for (const model of MODELS) {
   assert.notEqual(generationTier(model), "2K");
   assert.notEqual(generationTier(model), "4K");
 }
-assert.equal(formatUsd(0.007), "0,007 $");
-assert.equal(formatUsd(0.008), "0,008 $");
-assert.equal(formatUsd(0.039), "0,039 $");
+assert.equal(formatUsd(0.007), "$0.007");
+assert.equal(formatUsd(0.008), "$0.008");
+assert.equal(formatUsd(0.039), "$0.039");
 assert.equal(
   modelMenuLabel(getModel("black-forest-labs/flux-3-image-klein")!),
-  "FLUX 3 Klein · circa 0,008 $",
+  "FLUX 3 Klein · ~$0.008",
 );
 assert.equal(
   modelMenuLabel(getModel("google/gemini-2.5-flash-image")!),
-  "Nano Banana · circa 0,039 $",
+  "Nano Banana · ~$0.039",
 );
 const fluxCost = estimateCost(DEFAULT_MODEL_ID, 25);
 assert.equal(fluxCost.perImage, 0.008);
@@ -476,7 +569,7 @@ assert.equal(estimateCost("google/gemini-2.5-flash-image", 10).perImage, 0.039);
 assert.equal(outputResolution("1.5K"), "1.5K");
 assert.throws(() => outputResolution("2K"));
 assert.throws(() => outputResolution("4K"));
-assert.match(openRouterAuthFailure(401, "User not found.") ?? "", /rifiutato la chiave/);
+assert.match(openRouterAuthFailure(401, "User not found.") ?? "", /rejected the API key/);
 assert.equal(openRouterAuthFailure(200, ""), null);
 assert.equal(photoKeyworderAuthFailure(401, "Invalid API key."), PHOTOKEYWORDER_INVALID_KEY);
 assert.equal(openRouterCreditMessage(402, "{\"error\":\"Insufficient credits\"}"), OPENROUTER_CREDIT_MESSAGE);
@@ -522,9 +615,9 @@ assert.equal(
   describeUpscaleExit(1, "The code execution cannot proceed because vulkan-1.dll was not found."),
   VULKAN_MISSING,
 );
-assert.match(VULKAN_MISSING, /non è il file per l'agenzia/);
+assert.match(VULKAN_MISSING, /not the agency file/);
 const otherFailure = describeUpscaleExit(2, "vkAllocateMemory failed");
-assert.match(otherFailure ?? "", /non è il file per l'agenzia/);
+assert.match(otherFailure ?? "", /not the agency file/);
 assert.equal((otherFailure ?? "").includes("vulkan-1.dll"), false);
 assert.equal(
   findVulkanDll(["C:/Windows/System32"], (file) => file.replace(/\\/g, "/").endsWith("System32/vulkan-1.dll")),
@@ -587,7 +680,7 @@ async function main() {
     path.join(dir, "settings.json"),
     JSON.stringify({ outputFolder: gone, compoundKeywords: false }),
   );
-  assert.throws(() => publishAgencyJpeg(sourceJpeg, "001.jpg"), /non è il file per l'agenzia/);
+  assert.throws(() => publishAgencyJpeg(sourceJpeg, "001.jpg"), /not the agency file/);
   await assert.rejects(() =>
     imageProvider().generate({
       modelId: "black-forest-labs/flux-3-image-klein",
@@ -619,11 +712,11 @@ async function main() {
   delete process.env.PHOTOKEYWORDER_API_TOKEN;
   assert.equal(
     generationBlocker(DEFAULT_MODEL_ID),
-    "Manca la chiave OpenRouter. Serve per generare le immagini.",
+    "The OpenRouter API key is missing. It is required to generate images.",
   );
   assert.equal(
     await keywordBlocker(1),
-    "Manca il token PhotoKeyworder. Senza keywording il lotto non parte.",
+    "The PhotoKeyworder API key is missing. A batch cannot start without keywording.",
   );
 
   const jobId = "job-long-side";

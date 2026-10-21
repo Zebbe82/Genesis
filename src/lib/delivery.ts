@@ -1,8 +1,8 @@
 export const DOWNLOAD_NEEDS_KEYWORDS =
-  "Il lotto si scarica solo dopo il keywording di tutte le tenute.";
+  "The batch can be downloaded only after every kept image is keyworded.";
 
 export const DOWNLOAD_NEEDS_UPSCALE =
-  "Il lotto si scarica solo dopo l'ingrandimento locale. Il JPEG piccolo non è il file per l'agenzia.";
+  "The batch can be downloaded only after the local upscale. The small JPEG is not the agency file.";
 
 export function keptAreKeyworded(
   images: { verdict: string; title: string | null; keywords: string[] | null }[],

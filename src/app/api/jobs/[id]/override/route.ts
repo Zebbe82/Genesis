@@ -15,14 +15,14 @@ export async function POST(
     verdict?: "keep" | "reject";
   } | null;
   if (!body?.imageId || (body.verdict !== "keep" && body.verdict !== "reject")) {
-    return Response.json({ error: "Verdetto non valido." }, { status: 400 });
+    return Response.json({ error: "Invalid verdict." }, { status: 400 });
   }
   const existing = getJobRow(id);
-  if (!existing) return Response.json({ error: "Lotto non trovato." }, { status: 404 });
+  if (!existing) return Response.json({ error: "Batch not found." }, { status: 404 });
 
   const view = setImageVerdict(body.imageId, body.verdict);
   if (!view || view.id !== id) {
-    return Response.json({ error: "Immagine non modificabile." }, { status: 400 });
+    return Response.json({ error: "This image cannot be changed." }, { status: 400 });
   }
 
   const row = getJobRow(id);

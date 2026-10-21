@@ -1,0 +1,104 @@
+import type { JobImage, JobView } from "./types";
+
+export type StageState = "done" | "run" | "wait";
+
+export type StageLine = {
+  title: string;
+  detail: string;
+  state: StageState;
+};
+
+function keywordedImage(image: JobImage): boolean {
+  return Boolean(image.title) && (image.keywords?.length ?? 0) > 0;
+}
+
+export function batchProgress(job: JobView, folder: string | null): { percent: number; stages: StageLine[] } {
+  const target = Math.max(1, job.targetCount);
+  const keptImages = job.images.filter((image) => image.verdict === "keep");
+  const rejected = job.images.filter((image) => image.verdict === "reject").length;
+  const keyworded = keptImages.filter(keywordedImage).length;
+  const upscaled = keptImages.filter((image) => image.agencyReady).length;
+  const saved = upscaled;
+  const rejectNote = rejected > 0 ? ` (${rejected} rejected)` : "";
+  const generating = job.status === "running";
+  const generationDone = !generating && job.keptCount >= job.targetCount;
+  const generationDetail = generating
+    ? `${job.keptCount} / ${job.targetCount} kept${rejectNote} — Generating...`
+    : generationDone
+      ? `${job.targetCount} / ${job.targetCount} kept — Completed`
+      : `${job.keptCount} / ${job.targetCount} kept${rejectNote} — ${job.status === "failed" ? "Stopped" : "Finished"}`;
+
+  let keywordDetail = "Waiting for kept images";
+  let keywordState: StageState = "wait";
+  if (job.keywordStatus === "running" && keptImages.length > 0) {
+    keywordState = "run";
+    const current = Math.min(keyworded + 1, Math.max(keptImages.length, 1));
+    keywordDetail = `Keywording image ${current} of ${Math.max(keptImages.length, job.targetCount)}...`;
+  } else if (keptImages.length > 0 && keyworded >= keptImages.length) {
+    keywordState = "done";
+    keywordDetail = `${keyworded} / ${keptImages.length} keyworded — Completed`;
+  } else if (keyworded > 0) {
+    keywordState = "run";
+    keywordDetail = `${keyworded} / ${keptImages.length} keyworded`;
+  }
+
+  let upscaleDetail = keptImages.length === 0 ? "Waiting for kept images" : `${upscaled} / ${keptImages.length} upscaled`;
+  let upscaleState: StageState = "wait";
+  if (job.upscale && job.upscale.total > 0) {
+    upscaleState = "run";
+    const current = Math.min(job.upscale.done + 1, job.upscale.total);
+    upscaleDetail =
+      job.upscale.done === 0
+        ? `Upscaling image ${current} of ${job.upscale.total} — preparing upscaler...`
+        : `Upscaling image ${current} of ${job.upscale.total}...`;
+  } else if (keptImages.length > 0 && upscaled >= keptImages.length) {
+    upscaleState = "done";
+    upscaleDetail = `${upscaled} / ${keptImages.length} upscaled — Completed`;
+  } else if (upscaled > 0) {
+    upscaleState = "run";
+  }
+
+  const place = job.outputFolder || folder || "the destination folder";
+  const saveDenom = keptImages.length || job.targetCount;
+  const saveState: StageState =
+    saved > 0 && keptImages.length > 0 && saved >= keptImages.length ? "done" : saved > 0 ? "run" : "wait";
+  const percent = Math.min(
+    100,
+    Math.round(
+      (100 *
+        (Math.min(job.keptCount, job.targetCount) +
+          Math.min(keyworded, job.targetCount) +
+          Math.min(upscaled, job.targetCount) +
+          Math.min(saved, job.targetCount))) /
+        (4 * target),
+    ),
+  );
+
+  return {
+    percent,
+    stages: [
+      { title: "Generation & QA Culling", detail: generationDetail, state: generating ? "run" : "done" },
+      { title: "PhotoKeyworder Metadata", detail: keywordDetail, state: keywordState },
+      { title: "4x GPU Upscaling", detail: upscaleDetail, state: upscaleState },
+      { title: "Saved to Folder", detail: `${saved} / ${saveDenom} saved to ${place}`, state: saveState },
+    ],
+  };
+}
+
+export function imageStep(image: JobImage, job: JobView): string | null {
+  if (image.verdict !== "keep") return null;
+  const kept = job.images.filter((item) => item.verdict === "keep");
+  if (!keywordedImage(image)) {
+    const first = kept.find((item) => !keywordedImage(item));
+    if (job.keywordStatus === "running" && first?.id === image.id) return "Keywording in progress...";
+    return "Waiting for keywords";
+  }
+  if (!image.agencyReady) {
+    const first = kept.find((item) => keywordedImage(item) && !item.agencyReady);
+    if (job.upscale && first?.id === image.id) {
+      return job.upscale.done === 0 ? "Preparing 4x upscaler..." : "Upscaling 4x on GPU...";
+    }
+    return "Preparing 4x upscaler...";
+  }
+  return "Saved to folder";
+}

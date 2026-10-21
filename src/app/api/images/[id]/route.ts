@@ -12,7 +12,7 @@ export async function GET(
   const { id } = await context.params;
   const row = getImageRow(id);
   if (!row?.file_rel) {
-    return Response.json({ error: "Immagine non trovata." }, { status: 404 });
+    return Response.json({ error: "Image not found." }, { status: 404 });
   }
   const wantEngine = new URL(request.url).searchParams.get("source") === "engine";
   const engine = engineFileRel(row.file_rel);

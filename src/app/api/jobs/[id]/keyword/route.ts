@@ -10,15 +10,12 @@ export async function POST(
 ) {
   const { id } = await context.params;
   const row = getJobRow(id);
-  if (!row) return Response.json({ error: "Lotto non trovato." }, { status: 404 });
+  if (!row) return Response.json({ error: "Batch not found." }, { status: 404 });
   if (row.status === "running") {
-    return Response.json(
-      { error: "La cernita è ancora in corso." },
-      { status: 409 },
-    );
+    return Response.json({ error: "Culling is still running." }, { status: 409 });
   }
   await keywordKeptImages(id);
   const fresh = getJobRow(id);
-  if (!fresh) return Response.json({ error: "Lotto non trovato." }, { status: 404 });
+  if (!fresh) return Response.json({ error: "Batch not found." }, { status: 404 });
   return Response.json(toJobView(fresh));
 }

@@ -1,5 +1,5 @@
-import { HomeScreen } from "@/components/home-screen";
+import { Studio } from "@/components/studio";
 
 export default function Page() {
-  return <HomeScreen />;
+  return <Studio />;
 }

@@ -46,10 +46,10 @@ export function updateLocalSettings(patch: {
   let outputFolder = current.outputFolder;
   if (patch.outputFolder !== undefined) {
     if (typeof patch.outputFolder !== "string" || !patch.outputFolder.trim()) {
-      throw new Error("Scegli una cartella su questo computer.");
+      throw new Error("Choose a folder on this computer.");
     }
     const resolved = usableFolder(patch.outputFolder);
-    if (!resolved) throw new Error("Quella cartella non c'è su questo computer.");
+    if (!resolved) throw new Error("That folder is not on this computer.");
     outputFolder = resolved;
   }
   const compoundKeywords =
@@ -70,7 +70,7 @@ export function agencyExportName(input: { index: number; title: string }): strin
       .replace(/[^A-Za-z0-9]+/g, "-")
       .replace(/^-+|-+$/g, "")
       .slice(0, 48)
-      .toLowerCase() || "immagine";
+      .toLowerCase() || "image";
   return `${String(input.index + 1).padStart(3, "0")}-${safe}.jpg`;
 }
 
@@ -79,13 +79,13 @@ export function publishAgencyJpeg(sourcePath: string, filename: string): string 
   const folder = readLocalSettings().outputFolder;
   if (!folder) {
     throw new Error(
-      "Manca la cartella dove salvare i JPEG. Il file piccolo non è il file per l'agenzia.",
+      "The folder for the JPEGs is missing. The small JPEG is not the agency file.",
     );
   }
   const root = path.resolve(folder);
   let dest = path.resolve(root, filename);
   if (!dest.startsWith(root + path.sep)) {
-    throw new Error("Nome file non valido. Il file piccolo non è il file per l'agenzia.");
+    throw new Error("Invalid file name. The small JPEG is not the agency file.");
   }
   let suffix = 2;
   while (fs.existsSync(dest)) {

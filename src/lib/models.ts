@@ -34,16 +34,17 @@ export type StockModel = {
 };
 
 export function formatUsd(value: number): string {
-  const text = new Intl.NumberFormat("it-IT", {
-    minimumFractionDigits: 2,
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 3,
     maximumFractionDigits: 3,
   }).format(value);
-  return `${text} $`;
 }
 
 export function modelMenuLabel(model: StockModel): string {
   const price = formatUsd(model.usdPerImage);
-  return model.priceIsEstimate ? `${model.name} · circa ${price}` : `${model.name} · ${price}`;
+  return model.priceIsEstimate ? `${model.name} · ~${price}` : `${model.name} · ${price}`;
 }
 
 const FLUX_RATIOS = [
@@ -75,83 +76,83 @@ export const MODELS: readonly StockModel[] = [
     id: "black-forest-labs/flux-3-image-klein",
     name: "FLUX 3 Klein",
     role: "photo",
-    blurb: "Il modello predefinito. Foto economiche, con rapporto esplicito.",
+    blurb: "The default model. Inexpensive photos, with an explicit aspect ratio.",
     aspectRatios: FLUX_RATIOS,
     resolution: "1K",
     usdPerImage: 0.008,
     priceIsEstimate: true,
-    priceNote: "Stima circa 0,008 $ a immagine, a 1K.",
+    priceNote: "About $0.008 per image, at 1K.",
   },
   {
     id: "recraft/recraft-v4.1-flash",
     name: "Recraft V4.1 Flash",
     role: "photo",
-    blurb: "Foto economiche nello stile Recraft, con rapporto esplicito.",
+    blurb: "Inexpensive photos in the Recraft style, with an explicit aspect ratio.",
     aspectRatios: ["1:1", "4:3", "3:4", "16:9", "9:16"],
     usdPerImage: 0.007,
     priceIsEstimate: true,
-    priceNote: "Stima circa 0,007 $ a immagine.",
+    priceNote: "About $0.007 per image.",
   },
   {
     id: "openai/gpt-5-image-mini",
     name: "GPT-5 Image Mini",
     role: "photo",
-    blurb: "Il modello OpenAI piccolo, per foto e scene semplici.",
+    blurb: "The small OpenAI model, for photos and simple scenes.",
     aspectRatios: COMMON_RATIOS,
     usdPerImage: 0.012,
     priceIsEstimate: true,
-    priceNote: "Stima circa 0,012 $ a immagine.",
+    priceNote: "About $0.012 per image.",
   },
   {
     id: "black-forest-labs/flux.2-klein-4b",
     name: "FLUX.2 Klein 4B",
     role: "photo",
-    blurb: "La variante Klein più piccola di FLUX.2.",
+    blurb: "The smaller Klein variant of FLUX.2.",
     aspectRatios: COMMON_RATIOS,
     usdPerImage: 0.014,
     priceIsEstimate: true,
-    priceNote: "Stima circa 0,014 $ a immagine.",
+    priceNote: "About $0.014 per image.",
   },
   {
     id: "krea/krea-2-medium-turbo",
     name: "Krea 2 Medium Turbo",
     role: "photo",
-    blurb: "Krea in versione media e veloce.",
+    blurb: "Krea in the medium, fast version.",
     aspectRatios: COMMON_RATIOS,
     usdPerImage: 0.015,
     priceIsEstimate: true,
-    priceNote: "Stima circa 0,015 $ a immagine.",
+    priceNote: "About $0.015 per image.",
   },
   {
     id: "bytedance-seed/seedream-5-0-flash",
     name: "Seedream 5.0 Flash",
     role: "photo",
-    blurb: "Foto veloci di Seedream, con rapporto esplicito.",
+    blurb: "Fast Seedream photos, with an explicit aspect ratio.",
     aspectRatios: COMMON_RATIOS,
     resolution: "1K",
     usdPerImage: 0.018,
     priceIsEstimate: true,
-    priceNote: "Stima circa 0,018 $ a immagine, a 1K.",
+    priceNote: "About $0.018 per image, at 1K.",
   },
   {
     id: "qwen/qwen-image-2.1-turbo",
     name: "Qwen Image 2.1 Turbo",
     role: "photo",
-    blurb: "Qwen Image nella versione turbo.",
+    blurb: "Qwen Image in the turbo version.",
     aspectRatios: COMMON_RATIOS,
     usdPerImage: 0.018,
     priceIsEstimate: true,
-    priceNote: "Stima circa 0,018 $ a immagine.",
+    priceNote: "About $0.018 per image.",
   },
   {
     id: "google/gemini-2.5-flash-image",
     name: "Nano Banana",
     role: "photo",
-    blurb: "Gemini 2.5 Flash Image, la Nano Banana.",
+    blurb: "Gemini 2.5 Flash Image, Nano Banana.",
     aspectRatios: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"],
     usdPerImage: 0.039,
     priceIsEstimate: true,
-    priceNote: "Stima circa 0,039 $ a immagine.",
+    priceNote: "About $0.039 per image.",
   },
 ] as const;
 
@@ -182,7 +183,7 @@ export function suggestModelId(_brief: Brief): string {
 export function previewRatio(modelId: string, ratio: string) {
   const model = getModel(modelId);
   if (!model) {
-    throw new Error("Modello sconosciuto");
+    throw new Error("Unknown model");
   }
   return ratioChoice(ratio, model.aspectRatios);
 }
@@ -190,7 +191,7 @@ export function previewRatio(modelId: string, ratio: string) {
 export function estimateCost(modelId: string, targetCount: number) {
   const model = getModel(modelId);
   if (!model) {
-    throw new Error("Modello sconosciuto");
+    throw new Error("Unknown model");
   }
   const cap = targetCount * SAFETY_MULTIPLIER;
   return {

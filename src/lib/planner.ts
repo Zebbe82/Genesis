@@ -1,6 +1,15 @@
 import { apportion } from "./apportion";
 import { constraintSentences } from "./brief";
 import { conceptFromKey, conceptKey, conceptOf, conceptsConflict, type Concept } from "./concepts";
+import {
+  creativeCamera,
+  creativeStyle,
+  peopleClause,
+  peopleSafeScene,
+  styleLead,
+  copyClause,
+  type CreativeControls,
+} from "./creative";
 import { getModel, previewRatio } from "./models";
 import { assembleThemeScenes, scenesForTheme } from "./theme-scenes";
 import type { Brief, PlannedPrompt, Style } from "./types";
@@ -119,9 +128,10 @@ export function buildPlan(options: {
   scenes?: readonly string[];
   /** 0 stays on the first scene. 1 uses the full on-theme bank. Price is untouched. */
   variety?: number;
+  creative?: CreativeControls;
 }): PlannedPrompt[] {
   const model = getModel(options.modelId);
-  if (!model) throw new Error("Modello sconosciuto");
+  if (!model) throw new Error("Unknown model");
   const brief = options.brief;
   const variety = clampVariety(options.variety ?? 1);
   const theme = brief.themeEn.trim() || brief.themeIt.trim() || "the subject";
@@ -156,18 +166,30 @@ export function buildPlan(options: {
   const total = variety <= 0 ? options.safetyCap : Math.min(options.safetyCap, scenes.length);
 
   for (let index = 0; index < total; index += 1) {
-    const style = styles[index] ?? "photo";
+    const creative = options.creative;
+    const style: Style = creative ? creativeStyle(creative) : (styles[index] ?? "photo");
     const requestedRatio = ratios[index] ?? brief.ratios[0]?.ratio ?? "3:2";
     const choice = previewRatio(options.modelId, requestedRatio);
-    const scene = (variety <= 0 ? scenes[0] : scenes[index]) ?? `A scene about ${theme}`;
-    const framing = pick(DEFAULT_FRAMINGS, index);
-    const light = pick(DEFAULT_LIGHTS, index);
-    const lead = style === "illustration" ? ILLUSTRATION_LEAD : PHOTO_LEAD;
+    const rawScene = (variety <= 0 ? scenes[0] : scenes[index]) ?? `A scene about ${theme}`;
+    const scene = creative ? peopleSafeScene(rawScene, creative.people, theme) : rawScene;
+    const framing = creative ? creativeCamera(creative, index).framing : pick(DEFAULT_FRAMINGS, index);
+    const light = creative ? creativeCamera(creative, index).light : pick(DEFAULT_LIGHTS, index);
+    const lead = creative
+      ? styleLead(creative.visualStyle)
+      : style === "illustration"
+        ? ILLUSTRATION_LEAD
+        : style === "render3d"
+          ? styleLead("render3d")
+          : PHOTO_LEAD;
     const body = scene.toLowerCase().includes(theme.toLowerCase())
       ? scene
       : `${scene}. This is a coherent ${theme} scene`;
-    const variable = `${lead} ${body}. ${framing}, ${light}. Keep people fully inside the frame unless this is a deliberate close-up of the work.`;
     const constraints = constraintSentences(brief, choice.crop, choice.requested);
+    const direction = brief.notes.map((note) => note.trim()).filter(Boolean).join(" ");
+    const directionLine = direction ? ` Direction: ${direction}.` : "";
+    const variable = creative
+      ? `${lead} ${body}. Camera: ${framing}. Light: ${light}. ${constraints}${directionLine} ${peopleClause(creative.people)} ${copyClause(creative.copySpace)}`.replace(/\s+/g, " ").trim()
+      : `${lead} ${body}. ${framing}, ${light}. Keep people fully inside the frame unless this is a deliberate close-up of the work.`;
     plan.push({
       index,
       style,
@@ -175,7 +197,7 @@ export function buildPlan(options: {
       generateRatio: choice.generated,
       crop: choice.crop,
       far: choice.far,
-      prompt: `${variable} ${constraints}`,
+      prompt: creative ? variable : `${variable} ${constraints}`,
       conceptKey: conceptKey(conceptOf(body, [theme])),
       variety,
       framing,

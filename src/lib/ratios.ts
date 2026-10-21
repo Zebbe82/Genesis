@@ -32,7 +32,7 @@ export function isRatio(value: string): boolean {
 export function explicitAspectRatio(value: string): string {
   const trimmed = value.trim();
   if (trimmed.toLowerCase() === "auto") {
-    throw new Error("Il formato deve essere quello scelto, non auto.");
+    throw new Error("The aspect ratio must be the one you chose, not auto.");
   }
   return normalizeRatio(trimmed);
 }
@@ -40,7 +40,7 @@ export function explicitAspectRatio(value: string): string {
 export function normalizeRatio(value: string): string {
   const match = /^(\d{1,3}):(\d{1,3})$/.exec(value.trim());
   if (!match) {
-    throw new Error("Rapporto non valido");
+    throw new Error("Invalid aspect ratio");
   }
   return `${Number(match[1])}:${Number(match[2])}`;
 }

@@ -1,105 +1,106 @@
 export type StockTheme = {
+  /** English label shown in the theme menu. */
   it: string;
   en: string;
 };
 
 /** Curated microstock themes. Personalizzato is appended by themeChoices(). */
 export const STOCK_THEMES: readonly StockTheme[] = [
-  { it: "Natale", en: "Christmas" },
-  { it: "Famiglia", en: "family" },
-  { it: "Bambini", en: "children" },
-  { it: "Neonato", en: "a newborn baby" },
-  { it: "Coppia", en: "a couple" },
-  { it: "Amici", en: "friends" },
-  { it: "Anziani", en: "older adults" },
-  { it: "Ufficio", en: "the office" },
-  { it: "Riunione", en: "a business meeting" },
-  { it: "Lavoro da remoto", en: "remote work" },
-  { it: "Scuola", en: "school" },
-  { it: "Università", en: "a university" },
-  { it: "Casa", en: "a home interior" },
-  { it: "Soggiorno", en: "a living room" },
-  { it: "Cucina", en: "the kitchen" },
-  { it: "Camera da letto", en: "a bedroom" },
-  { it: "Bagno", en: "a bathroom" },
-  { it: "Cibo", en: "food" },
-  { it: "Caffè", en: "coffee" },
-  { it: "Colazione", en: "breakfast" },
-  { it: "Ristorante", en: "a restaurant" },
-  { it: "Vino", en: "wine" },
-  { it: "Frutta", en: "fruit" },
-  { it: "Verdura", en: "vegetables" },
-  { it: "Pane", en: "bread" },
+  { it: "Christmas", en: "Christmas" },
+  { it: "Family", en: "family" },
+  { it: "Children", en: "children" },
+  { it: "Newborn", en: "a newborn baby" },
+  { it: "Couple", en: "a couple" },
+  { it: "Friends", en: "friends" },
+  { it: "Older Adults", en: "older adults" },
+  { it: "Business & Office", en: "the office" },
+  { it: "Business Meeting", en: "a business meeting" },
+  { it: "Remote Work", en: "remote work" },
+  { it: "School", en: "school" },
+  { it: "University", en: "a university" },
+  { it: "Architecture & Interiors", en: "a home interior" },
+  { it: "Living Room", en: "a living room" },
+  { it: "Kitchen", en: "the kitchen" },
+  { it: "Bedroom", en: "a bedroom" },
+  { it: "Bathroom", en: "a bathroom" },
+  { it: "Food & Drink", en: "food" },
+  { it: "Coffee", en: "coffee" },
+  { it: "Breakfast", en: "breakfast" },
+  { it: "Restaurant", en: "a restaurant" },
+  { it: "Wine", en: "wine" },
+  { it: "Fruit", en: "fruit" },
+  { it: "Vegetables", en: "vegetables" },
+  { it: "Bread", en: "bread" },
   { it: "Picnic", en: "a picnic" },
-  { it: "Spiaggia", en: "the beach" },
-  { it: "Mare", en: "the sea" },
-  { it: "Montagna", en: "the mountains" },
-  { it: "Foresta", en: "a forest" },
-  { it: "Lago", en: "a lake" },
-  { it: "Giardino", en: "a garden" },
-  { it: "Fiori", en: "flowers" },
-  { it: "Primavera", en: "spring" },
-  { it: "Estate", en: "summer" },
-  { it: "Autunno", en: "autumn" },
-  { it: "Inverno", en: "winter" },
-  { it: "Neve", en: "snow" },
-  { it: "Pioggia", en: "rain" },
-  { it: "Alba", en: "sunrise" },
-  { it: "Tramonto", en: "sunset" },
-  { it: "Città", en: "the city" },
-  { it: "Strada", en: "a city street" },
-  { it: "Viaggio", en: "travel" },
-  { it: "Aeroporto", en: "an airport" },
+  { it: "Beach", en: "the beach" },
+  { it: "Sea", en: "the sea" },
+  { it: "Mountains", en: "the mountains" },
+  { it: "Forest", en: "a forest" },
+  { it: "Lake", en: "a lake" },
+  { it: "Garden", en: "a garden" },
+  { it: "Flowers", en: "flowers" },
+  { it: "Spring", en: "spring" },
+  { it: "Summer", en: "summer" },
+  { it: "Autumn", en: "autumn" },
+  { it: "Winter", en: "winter" },
+  { it: "Snow", en: "snow" },
+  { it: "Rain", en: "rain" },
+  { it: "Sunrise", en: "sunrise" },
+  { it: "Sunset", en: "sunset" },
+  { it: "City", en: "the city" },
+  { it: "City Street", en: "a city street" },
+  { it: "Travel & Nature", en: "travel" },
+  { it: "Airport", en: "an airport" },
   { it: "Hotel", en: "a hotel" },
-  { it: "Treno", en: "a train" },
-  { it: "Auto", en: "a car" },
-  { it: "Bicicletta", en: "a bicycle" },
+  { it: "Train", en: "a train" },
+  { it: "Car", en: "a car" },
+  { it: "Bicycle", en: "a bicycle" },
   { it: "Sport", en: "sport" },
-  { it: "Fitness", en: "fitness" },
+  { it: "Wellness & Lifestyle", en: "fitness" },
   { it: "Yoga", en: "yoga" },
-  { it: "Corsa", en: "running" },
-  { it: "Sci", en: "skiing" },
-  { it: "Campeggio", en: "camping" },
-  { it: "Salute", en: "health" },
-  { it: "Medico", en: "a doctor" },
-  { it: "Tecnologia", en: "technology" },
+  { it: "Running", en: "running" },
+  { it: "Skiing", en: "skiing" },
+  { it: "Camping", en: "camping" },
+  { it: "Health", en: "health" },
+  { it: "Doctor", en: "a doctor" },
+  { it: "Technology & AI", en: "technology" },
   { it: "Computer", en: "a computer" },
   { it: "Smartphone", en: "a smartphone" },
-  { it: "Cane", en: "a dog" },
-  { it: "Gatto", en: "a cat" },
-  { it: "Animali", en: "animals" },
-  { it: "Matrimonio", en: "a wedding" },
-  { it: "Compleanno", en: "a birthday" },
-  { it: "Festa", en: "a party" },
+  { it: "Dog", en: "a dog" },
+  { it: "Cat", en: "a cat" },
+  { it: "Animals", en: "animals" },
+  { it: "Wedding", en: "a wedding" },
+  { it: "Birthday", en: "a birthday" },
+  { it: "Party", en: "a party" },
   { it: "Halloween", en: "Halloween" },
-  { it: "Pasqua", en: "Easter" },
-  { it: "San Valentino", en: "Valentine's Day" },
+  { it: "Easter", en: "Easter" },
+  { it: "Valentine's Day", en: "Valentine's Day" },
   { it: "Shopping", en: "shopping" },
-  { it: "Moda", en: "fashion" },
-  { it: "Bellezza", en: "beauty" },
-  { it: "Mercato", en: "a market" },
-  { it: "Negozio", en: "a shop" },
-  { it: "Agricoltura", en: "farming" },
-  { it: "Natura", en: "nature" },
-  { it: "Ecologia", en: "ecology" },
-  { it: "Musica", en: "music" },
-  { it: "Lettura", en: "reading" },
-  { it: "Biblioteca", en: "a library" },
-  { it: "Arte", en: "art" },
+  { it: "Fashion", en: "fashion" },
+  { it: "Beauty", en: "beauty" },
+  { it: "Market", en: "a market" },
+  { it: "Shop", en: "a shop" },
+  { it: "Farming", en: "farming" },
+  { it: "Nature", en: "nature" },
+  { it: "Ecology", en: "ecology" },
+  { it: "Music", en: "music" },
+  { it: "Reading", en: "reading" },
+  { it: "Library", en: "a library" },
+  { it: "Art", en: "art" },
   { it: "Texture", en: "a material texture" },
-  { it: "Sfondo", en: "an empty background with copy space" },
-  { it: "Illustrazioni e vettori", en: "illustrations and vectors" },
+  { it: "Background", en: "an empty background with copy space" },
+  { it: "Illustrations & Vectors", en: "illustrations and vectors" },
 ] as const;
 
-const ILLUSTRATION_THEME = "Illustrazioni e vettori";
+const ILLUSTRATION_THEME = "Illustrations & Vectors";
 
 /** Photos, unless the user picked the illustration theme or asked for one. */
 export function wantsIllustration(themeIt: string, customPrompt: string): boolean {
   if (themeIt === ILLUSTRATION_THEME) return true;
-  return /illustraz|vettori|vettoriale|\bvector\b|\billustration\b/i.test(customPrompt);
+  return /illustraz|vettori|vettoriale|\bvector\b|\billustration\b|\brender\b/i.test(customPrompt);
 }
 
-export const CUSTOM_THEME = "Personalizzato";
+export const CUSTOM_THEME = "Custom";
 
 export function themeChoices(): StockTheme[] {
   return [...STOCK_THEMES, { it: CUSTOM_THEME, en: "" }];
@@ -118,6 +119,7 @@ export function stockBrief(input: {
   targetCount: number;
   ratio: string;
   illustration?: boolean;
+  visualStyle?: "photo" | "illustration" | "render3d";
 }): {
   themeIt: string;
   themeEn: string;
@@ -131,16 +133,22 @@ export function stockBrief(input: {
 } {
   const subject = lottoSubject(input.themeIt, input.customPrompt);
   const known = STOCK_THEMES.find((theme) => theme.it === input.themeIt);
-  const illustration = input.illustration ?? wantsIllustration(input.themeIt, input.customPrompt);
+  const visualStyle =
+    input.visualStyle ??
+    (input.illustration || wantsIllustration(input.themeIt, input.customPrompt)
+      ? "illustration"
+      : "photo");
+  const direction =
+    input.themeIt === CUSTOM_THEME ? "" : input.customPrompt.trim();
   return {
     themeIt: subject,
     themeEn: input.themeIt === CUSTOM_THEME ? subject : known?.en || subject,
-    photoCount: illustration ? 0 : input.targetCount,
-    illustrationCount: illustration ? input.targetCount : 0,
+    photoCount: visualStyle === "illustration" ? 0 : input.targetCount,
+    illustrationCount: visualStyle === "illustration" ? input.targetCount : 0,
     ratios: [{ ratio: input.ratio, count: input.targetCount }],
     frames: false,
     centralCopyspace: false,
     noText: true,
-    notes: [],
+    notes: direction ? [direction] : [],
   };
 }

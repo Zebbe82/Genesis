@@ -17,10 +17,10 @@ import { redactSecrets } from "./redact";
 const ENDPOINT = "https://api.photokeyworder.ai/v1/images/";
 
 export const PHOTOKEYWORDER_CREDIT_MESSAGE =
-  "Credito PhotoKeyworder esaurito. Ricarica il tuo account su photokeyworder.ai.";
+  "PhotoKeyworder credits are used up. Add credits at photokeyworder.ai.";
 
 export const PHOTOKEYWORDER_INVALID_KEY =
-  "Chiave PhotoKeyworder non valida. Controlla la chiave su photokeyworder.ai.";
+  "PhotoKeyworder API key is not valid. Check the key at photokeyworder.ai.";
 
 /** Documented field. 1 = multi-word keywords, 0 = single words. */
 export function compoundKeywordsValue(compound: boolean): "0" | "1" {
@@ -93,7 +93,7 @@ export async function probePhotoKeyworderToken(token: string): Promise<string | 
     }
     return photoKeyworderAuthFailure(response.status, response.ok ? "" : detail);
   } catch {
-    return "Non riesco a raggiungere PhotoKeyworder per controllare il token.";
+    return "Cannot reach PhotoKeyworder to check the API key.";
   }
 }
 

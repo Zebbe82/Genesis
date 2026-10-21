@@ -9,12 +9,12 @@ import { providerForModel } from "./providers";
 /** Generation uses the selected provider. Culling always uses the OpenRouter key. */
 export function generationBlocker(modelId: string): string | null {
   const provider = providerForModel(modelId);
-  if (!provider) return "Questo modello non ha un provider.";
+  if (!provider) return "This model has no provider.";
   if (!provider.configured()) {
-    return `Manca la chiave ${provider.label}. Serve per generare le immagini.`;
+    return `The ${provider.label} API key is missing. It is required to generate images.`;
   }
   if (!openRouterConfigured()) {
-    return "Manca la chiave OpenRouter. Serve per la cernita.";
+    return "The OpenRouter API key is missing. It is required for culling.";
   }
   return null;
 }
@@ -22,11 +22,11 @@ export function generationBlocker(modelId: string): string | null {
 /** PhotoKeyworder is mandatory. `needed` is how many kept images still have to be keyworded. */
 export async function keywordBlocker(needed: number): Promise<string | null> {
   if (!photoKeyworderConfigured()) {
-    return "Manca il token PhotoKeyworder. Senza keywording il lotto non parte.";
+    return "The PhotoKeyworder API key is missing. A batch cannot start without keywording.";
   }
   const credits = knownPhotoKeyworderCredits();
   if (credits != null && credits < needed) {
-    return `PhotoKeyworder ha ${credits} crediti, dall'ultima immagine elaborata. Ne servono almeno ${needed}.`;
+    return `PhotoKeyworder has ${credits} credits from the last processed image. At least ${needed} are required.`;
   }
   return null;
 }

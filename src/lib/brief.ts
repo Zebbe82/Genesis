@@ -385,25 +385,23 @@ export function scaleBrief(brief: Brief, targetCount: number): Brief {
 
 export function briefIssues(brief: Brief, targetCount: number): string[] {
   const issues: string[] = [];
-  if (!brief.themeIt.trim()) issues.push("Manca il tema.");
+  if (!brief.themeIt.trim()) issues.push("The theme is missing.");
   if (brief.photoCount + brief.illustrationCount !== targetCount) {
     issues.push(
-      `Foto e illustrazioni fanno ${brief.photoCount + brief.illustrationCount}, l'obiettivo è ${targetCount}.`,
+      `Photo and illustration counts add up to ${brief.photoCount + brief.illustrationCount}, but the target is ${targetCount}.`,
     );
   }
   if (brief.photoCount < 0 || brief.illustrationCount < 0) {
-    issues.push("Le quote di stile non possono essere negative.");
+    issues.push("Style counts cannot be negative.");
   }
   const ratioSum = brief.ratios.reduce((sum, item) => sum + item.count, 0);
   if (ratioSum !== targetCount) {
-    issues.push(
-      `I formati fanno ${ratioSum}, l'obiettivo è ${targetCount}.`,
-    );
+    issues.push(`Aspect ratios add up to ${ratioSum}, but the target is ${targetCount}.`);
   }
-  if (brief.ratios.length === 0) issues.push("Serve almeno un formato.");
+  if (brief.ratios.length === 0) issues.push("At least one aspect ratio is required.");
   for (const item of brief.ratios) {
-    if (!isRatio(item.ratio)) issues.push(`Formato non valido: ${item.ratio}`);
-    if (item.count < 0) issues.push("Una quota formato è negativa.");
+    if (!isRatio(item.ratio)) issues.push(`Invalid aspect ratio: ${item.ratio}`);
+    if (item.count < 0) issues.push("An aspect-ratio count is negative.");
   }
   return issues;
 }

@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import { creativeReviewLines, parseCreative, type CreativeControls } from "./creative";
 import type { Brief, CullDefect } from "./types";
 import { chatText, cullModelId, extractJson, isOpenRouterCreditError } from "./openrouter";
 import { CLEAR_KEEP_REASON, isParserMiss } from "./cull-reason";
@@ -34,9 +35,6 @@ const REASON_KEYS = [
 const ENGLISH_OR_FIELD =
   /\b(verdict|reason|verdetto|motivo|json|keep|reject|null|undefined|error|parser|incomplete|failed|failure|extra|missing|fingers?|limbs?|melted|garbled|asymmetrical|asymmetric|border|copyspace|hands?|faces?|text|objects?|image|broken|nonsense|unintended|visible|clear|problem|the|and|with|left|right)\b/i;
 
-const ITALIAN =
-  /[àèéìòù]|\b(dita|dito|visi|viso|faccia|testo|bordo|bordi|centro|mano|mani|braccio|braccia|gamba|gambe|oggetto|oggetti|deformato|deformata|illeggibile|arti|arto|sciolto|sciolta|manca|mancano|troppo|mancante|mancanti|vedono|vede|lato|lati|vuoto|vuota|vuoti|sei|cinque|nessun|nessuna|problema|difetto|difetti|anomalia|immagine|visibile|destra|sinistra|sembra|senza|anche|questa|questo|quella|quello|bacchetta|sospesa|sospeso|appoggia|leggio|tasti|pianoforte|schema|strumento)\b/i;
-
 function verdictFromWord(value: string): "keep" | "reject" | null {
   const word = value.trim().toLowerCase().replace(/[.!?]+$/g, "");
   if (["keep", "tieni", "tenere", "tenuta", "sì", "si", "yes", "passa"].includes(word)) return "keep";
@@ -63,44 +61,49 @@ function tidy(value: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-/** A sentence a customer can read. English tokens and field names are refused. */
-export function plainItalianReason(raw: string): string | null {
+/** A sentence a customer can read. Defect keywords become one clear English sentence. */
+export function plainCustomerReason(raw: string): string | null {
   const text = tidy(raw);
-  if (text.length < 8 || isParserMiss(text) || ENGLISH_OR_FIELD.test(text) || !ITALIAN.test(text)) {
-    return null;
-  }
+  if (text.length < 8 || isParserMiss(text)) return null;
+  const mapped = englishDefect(text);
+  if (mapped) return mapped;
+  if (ENGLISH_OR_FIELD.test(text) && !/\b(the|a|an|is|are|has|with)\b/i.test(text)) return null;
+  if (!/\b(the|a|an|is|are|has|have|with|on|of|and|this|there)\b/i.test(text)) return null;
   return /[.!?]$/.test(text) ? text : `${text}.`;
 }
 
-function italianDefect(raw: string): string | null {
+function englishDefect(raw: string): string | null {
   const text = raw.toLowerCase();
   if (/fuori tema|non riguarda|off-theme|unrelated to the theme|not about the theme/.test(text)) {
-    return "L'immagine non riguarda il tema richiesto.";
+    return "The image is off-theme and is not about the requested theme.";
   }
   if (/fuori posto|out of place|surreal|assurd|ombrello da spiaggia|beach umbrella|telescop|non c'entra/.test(text)) {
-    return "C'è un oggetto fuori posto nella scena.";
+    return "An object is out of place in the scene.";
   }
   if (/testa tagliat|testa è tagliata|head is cut|head cut off|cropped head|face is cut|volto tagliat/.test(text)) {
-    return "La testa è tagliata dal bordo dell'inquadratura.";
+    return "The head is cut off by the edge of the frame.";
   }
   if (/bacchetta|\bbaton\b|leggio|music stand/.test(text)) {
-    return "La bacchetta è sospesa, non appoggia sul leggio.";
+    return "The baton is floating and does not rest on the music stand.";
   }
   if (/pianoforte|\bpiano\b|black keys|tasti neri/.test(text)) {
-    return "I tasti neri del pianoforte non seguono lo schema giusto.";
+    return "The piano's black keys do not follow the real pattern.";
   }
   if (/sospes|floating|hover|non appoggia/.test(text)) {
-    return "Un oggetto è sospeso, non appoggia sulla superficie.";
+    return "An object is floating and does not rest on the surface.";
   }
-  if (/dita|\bdito\b|fingers?/.test(text)) return "Si vedono dita di troppo o dita mancanti.";
+  if (/dita|\bdito\b|fingers?/.test(text)) return "There are extra or missing fingers.";
   if (/\b(arti|arto|braccio|braccia|gamba|gambe|limbs?)\b/.test(text)) {
-    return "Si vedono arti di troppo o arti mancanti.";
+    return "There are extra or missing limbs.";
   }
-  if (/viso|faccia|faces?|asymmetr/.test(text)) return "Il viso è deformato.";
-  if (/testo|scritt|garbled|watermark|\btext\b|letters?/.test(text)) return "C'è del testo illeggibile.";
-  if (/bordo|bordi|cornice|\bborder\b|\bframe\b/.test(text)) return "Manca il bordo su tutti i lati.";
-  if (/centro|copyspace|empty center|\bmiddle\b/.test(text)) return "Il centro non è vuoto.";
-  if (/oggetto|melted|incoerent|impossible/.test(text)) return "Ci sono oggetti incoerenti.";
+  if (/viso|faccia|faces?|asymmetr/.test(text)) return "The face is distorted.";
+  if (/persona|people|person|someone|human|mano|mani|\bhands?\b/.test(text) && /no people|should not|objects only|visible/.test(text)) {
+    return "A person or a hand is visible, but this batch asked for no people.";
+  }
+  if (/testo|scritt|garbled|watermark|\btext\b|letters?/.test(text)) return "There is unreadable text.";
+  if (/bordo|bordi|cornice|\bborder\b|\bframe\b/.test(text)) return "The border is missing on one or more sides.";
+  if (/centro|copyspace|empty center|\bmiddle\b/.test(text)) return "The center is not empty.";
+  if (/oggetto|melted|incoerent|impossible/.test(text)) return "There are incoherent objects.";
   return null;
 }
 
@@ -136,7 +139,7 @@ function loosePairs(text: string): Record<string, string> {
 
 function moduleForReason(reason: string): CullModule | undefined {
   const text = reason.toLowerCase();
-  if (/fuori tema|non riguarda|off-theme|unrelated/.test(text)) return cullModuleById("tema");
+  if (/fuori tema|non riguarda|off-theme|unrelated|requested theme/.test(text)) return cullModuleById("tema");
   if (/fuori posto|out of place|surreal|assurd|non c'entra|beach umbrella|telescop/.test(text)) {
     return cullModuleById("coerenza");
   }
@@ -182,7 +185,7 @@ function defectsFromRecord(record: Record<string, unknown> | null, fallback: str
     if (!module) continue;
     const written = typeof fields.reason === "string" ? fields.reason : fallback;
     if (UNSURE.test(written)) continue;
-    const reason = plainItalianReason(written) ?? italianDefect(written) ?? (plainItalianReason(fallback) ? fallback : null);
+    const reason = plainCustomerReason(written) ?? englishDefect(written) ?? (plainCustomerReason(fallback) ? fallback : null);
     if (!reason || isParserMiss(reason)) continue;
     found.push({ id: module.id, title: module.title, reason });
   }
@@ -195,18 +198,18 @@ function decide(
   fullText: string,
 ): { verdict: "keep" | "reject"; reason: string } | null {
   if (verdict === "keep") {
-    return { verdict: "keep", reason: plainItalianReason(reason) ?? CLEAR_KEEP_REASON };
+    return { verdict: "keep", reason: plainCustomerReason(reason) ?? CLEAR_KEEP_REASON };
   }
   if (verdict !== "reject") return null;
   if (UNSURE.test(reason)) return { verdict: "keep", reason: CLEAR_KEEP_REASON };
-  const italian = plainItalianReason(reason) ?? italianDefect(reason) ?? italianDefect(fullText);
-  if (!italian || isParserMiss(italian)) return null;
-  return { verdict: "reject", reason: italian };
+  const customer = plainCustomerReason(reason) ?? englishDefect(reason) ?? englishDefect(fullText);
+  if (!customer || isParserMiss(customer)) return null;
+  return { verdict: "reject", reason: customer };
 }
 
 /**
  * Reads a loose culling answer. Returns null when there is no clear keep
- * and no reject with a plain Italian reason. Parser text is never returned.
+ * and no reject with a plain English reason. Parser text is never returned.
  * Doubt is a keep, not a reject.
  */
 export function interpretReview(text: string): ReviewResult | null {
@@ -256,23 +259,29 @@ export function settleReview(text: string): ReviewResult {
   return parsed;
 }
 
-export async function reviewImage(jpeg: Buffer, brief: Brief): Promise<ReviewResult> {
+export async function reviewImage(
+  jpeg: Buffer,
+  brief: Brief,
+  creativeInput?: Parameters<typeof parseCreative>[0],
+): Promise<ReviewResult> {
   const preview = await sharp(jpeg, { failOn: "none" })
     .resize({ width: 1024, height: 1024, fit: "inside", withoutEnlargement: true })
     .jpeg({ quality: 80 })
     .toBuffer();
   const model = await cullModelId();
 
+  const creative: CreativeControls = parseCreative(creativeInput);
   const user = [
-    `Requested theme, Italian: ${brief.themeIt || brief.themeEn}.`,
-    `Requested theme, English: ${brief.themeEn || brief.themeIt}.`,
+    `Requested theme: ${brief.themeEn || brief.themeIt}.`,
     "Reject the image when it does not depict or relate to that theme.",
     "Reject absurd or out-of-place objects. This is commercial microstock, not surreal art.",
     "Reject a head or face cut off by the frame in a full or medium shot. A deliberate close-up of hands at work may stay.",
+    ...creativeReviewLines(creative),
     `Border required on all sides: ${brief.frames ? "yes" : "no"}.`,
     `Empty central copyspace required: ${brief.centralCopyspace ? "yes" : "no"}.`,
     `Text allowed: ${brief.noText ? "no" : "yes"}.`,
     "Review the attached image. One look, at this size. If you are not sure, keep it.",
+    "Write the reason in clear English.",
   ].join(" ");
 
   try {

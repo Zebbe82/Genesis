@@ -18,11 +18,11 @@ export function openRouterAuthFailure(status: number, detail: string): string | 
   if (status >= 200 && status < 300) return null;
   const text = redactSecrets(detail).replace(/\s+/g, " ").trim().slice(0, 180);
   if (status === 401 || status === 403) {
-    return text ? `OpenRouter ha rifiutato la chiave: ${text}` : "OpenRouter ha rifiutato la chiave.";
+    return text ? `OpenRouter rejected the API key: ${text}` : "OpenRouter rejected the API key.";
   }
   return text
-    ? `OpenRouter non ha accettato la chiave (${status}): ${text}`
-    : `OpenRouter non ha accettato la chiave (${status}).`;
+    ? `OpenRouter did not accept the API key (${status}): ${text}`
+    : `OpenRouter did not accept the API key (${status}).`;
 }
 
 /** Asks OpenRouter who the key is. No chat and no image. */
@@ -36,7 +36,7 @@ export async function openRouterKeyRejection(): Promise<string | null> {
     const detail = response.ok ? "" : await response.text();
     return openRouterAuthFailure(response.status, detail);
   } catch {
-    return "Non riesco a raggiungere OpenRouter per controllare la chiave.";
+    return "Cannot reach OpenRouter to check the API key.";
   }
 }
 
@@ -172,18 +172,18 @@ export async function generateImage(options: {
     await response.arrayBuffer().catch(() => null);
     await sleep(imageRetryDelayMs(retryAfter, attempt));
   }
-  if (!response) throw new Error("Generazione non riuscita");
+  if (!response) throw new Error("Generation failed");
 
   if (!response.ok) {
     const detail = redactSecrets(await response.text());
-    throwOpenRouterFailure(response.status, detail, "Generazione");
+    throwOpenRouterFailure(response.status, detail, "Generation");
   }
 
   const payload = (await response.json()) as {
     error?: { message?: string };
     data?: { b64_json?: string; url?: string }[];
   };
-  if (payload.error?.message) throwOpenRouterFailure(200, redactSecrets(payload.error.message), "Generazione");
+  if (payload.error?.message) throwOpenRouterFailure(200, redactSecrets(payload.error.message), "Generation");
   const item = payload.data?.[0];
   if (item?.b64_json) return Buffer.from(item.b64_json, "base64");
   if (item?.url) {
@@ -201,13 +201,13 @@ export function outputResolution(value: string | undefined): string | undefined 
   if (!value?.trim()) return undefined;
   const tier = value.trim();
   if (/^(2k|4k)$/i.test(tier)) {
-    throw new Error("Questo controllo non genera a 2K.");
+    throw new Error("This control does not generate at 2K.");
   }
   return tier;
 }
 
 export const OPENROUTER_CREDIT_MESSAGE =
-  "Credito OpenRouter esaurito. Ricarica il tuo account su openrouter.ai/settings/credits per continuare.";
+  "OpenRouter credits are used up. Add credits at openrouter.ai/settings/credits to continue.";
 
 export class OpenRouterCreditError extends Error {
   constructor() {
@@ -216,7 +216,7 @@ export class OpenRouterCreditError extends Error {
   }
 }
 
-/** 402, or a credit phrase, becomes the Italian sentence. The raw JSON stays out. */
+/** 402, or a credit phrase, becomes the English sentence. The raw JSON stays out. */
 export function openRouterCreditMessage(status: number, detail: string): string | null {
   const text = detail.replace(/\s+/g, " ");
   if (status === 402 || /insufficient credits/i.test(text) || /openrouter_credits/i.test(text)) {

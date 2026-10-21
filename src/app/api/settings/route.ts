@@ -16,7 +16,7 @@ export async function POST(request: Request) {
   try {
     return Response.json(updateLocalSettings(body));
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Non riesco a salvare la scelta.";
+    const message = error instanceof Error ? error.message : "Could not save that choice.";
     return Response.json({ error: message }, { status: 400 });
   }
 }

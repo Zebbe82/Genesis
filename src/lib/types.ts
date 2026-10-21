@@ -1,4 +1,4 @@
-export type Style = "photo" | "illustration";
+export type Style = "photo" | "illustration" | "render3d";
 
 export type RatioQuota = {
   ratio: string;
@@ -88,6 +88,12 @@ export type JobView = {
   keywordCredits: number | null;
   simulation: boolean;
   longSide: number;
+  visualStyle: string;
+  lighting: string;
+  framing: string;
+  people: string;
+  copySpace: string;
+  outputFolder: string | null;
   createdAt: string;
   updatedAt: string;
   images: JobImage[];
@@ -107,4 +113,6 @@ export type JobSummary = {
   simulation: boolean;
   keywordStatus: KeywordStatus;
   createdAt: string;
+  previewImageId: string | null;
+  outputFolder: string | null;
 };

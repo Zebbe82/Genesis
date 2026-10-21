@@ -9,7 +9,7 @@ export async function POST(request: Request) {
   const token = typeof body?.token === "string" ? body.token.trim() : "";
   if (!token) {
     return Response.json(
-      { error: "Inserisci la chiave API PhotoKeyworder." },
+      { error: "Enter your PhotoKeyworder API key." },
       { status: 400 },
     );
   }

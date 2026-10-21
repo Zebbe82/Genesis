@@ -21,13 +21,13 @@ export function PhotoKeyworderLogin({ onSuccess }: { onSuccess: () => void }) {
       });
       const payload = (await response.json().catch(() => null)) as { error?: string } | null;
       if (!response.ok) {
-        setError(payload?.error ?? "Chiave PhotoKeyworder non valida. Controlla la chiave su photokeyworder.ai.");
+        setError(payload?.error ?? "PhotoKeyworder API key is not valid. Check the key at photokeyworder.ai.");
         return;
       }
       setToken("");
       onSuccess();
     } catch {
-      setError("Non riesco a raggiungere PhotoKeyworder per controllare il token.");
+      setError("Cannot reach PhotoKeyworder to check the API key.");
     } finally {
       setSaving(false);
     }
@@ -43,14 +43,13 @@ export function PhotoKeyworderLogin({ onSuccess }: { onSuccess: () => void }) {
         }}
       >
         <p className="text-xl font-medium tracking-tight text-white">Genesis</p>
-        <h1 className="text-2xl font-medium text-white">Accedi con PhotoKeyworder</h1>
+        <h1 className="text-2xl font-medium text-white">Sign in with PhotoKeyworder</h1>
         <p className="text-sm leading-6 text-neutral-300">
-          Genesis è un&apos;esclusiva per gli utenti PhotoKeyworder. Inserisci la tua chiave API
-          PhotoKeyworder per entrare.
+          Genesis is exclusive to PhotoKeyworder users. Enter your PhotoKeyworder API key to continue.
         </p>
         <div className="flex flex-col gap-2">
           <Label htmlFor="pk-token" className="text-neutral-100">
-            Chiave API
+            API key
           </Label>
           <Input
             id="pk-token"
@@ -64,7 +63,7 @@ export function PhotoKeyworderLogin({ onSuccess }: { onSuccess: () => void }) {
         </div>
         {error ? <p className="text-sm text-red-300">{error}</p> : null}
         <Button type="submit" className="h-11 w-full" disabled={saving}>
-          {saving ? "Controllo…" : "Accedi"}
+          {saving ? "Checking…" : "Sign in"}
         </Button>
         <a
           href="https://www.photokeyworder.ai/m/api/"
@@ -72,7 +71,7 @@ export function PhotoKeyworderLogin({ onSuccess }: { onSuccess: () => void }) {
           rel="noreferrer"
           className="text-sm text-neutral-300 underline underline-offset-4"
         >
-          Recupera la tua chiave API nella dashboard PhotoKeyworder
+          Get your API key from the PhotoKeyworder dashboard
         </a>
       </form>
     </div>

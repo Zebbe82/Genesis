@@ -11,7 +11,7 @@ export async function GET() {
   const photokeyworderCredits = secrets.photokeyworder ? knownPhotoKeyworderCredits() : null;
   const photokeyworderNote =
     secrets.photokeyworder && photokeyworderCredits == null
-      ? "PhotoKeyworder non pubblica un saldo. credits_left arriva solo dopo ogni immagine elaborata. Il credito si controlla nel pannello dell'account."
+      ? "PhotoKeyworder does not publish a balance. credits_left arrives only after each processed image. Check credit in the account dashboard."
       : null;
   return Response.json({
     openrouter: secrets.openrouter,

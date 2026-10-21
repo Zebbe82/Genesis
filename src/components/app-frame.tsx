@@ -30,7 +30,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   if (account === "loading") {
     return (
       <div className="flex min-h-full flex-1 items-center justify-center bg-[#1a1a1a] px-4">
-        <p className="text-sm text-neutral-300">Controllo l&apos;account PhotoKeyworder…</p>
+        <p className="text-sm text-neutral-300">Checking the PhotoKeyworder account…</p>
       </div>
     );
   }

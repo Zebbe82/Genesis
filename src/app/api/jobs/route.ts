@@ -1,4 +1,5 @@
 import { briefIssues } from "@/lib/brief";
+import { parseCreative } from "@/lib/creative";
 import { createJob, listJobSummaries } from "@/lib/db";
 import { MAX_TARGET, SAFETY_MULTIPLIER, resolveModelId } from "@/lib/models";
 import { buildPlan, clampVariety } from "@/lib/planner";
@@ -42,7 +43,7 @@ export async function POST(request: Request) {
   try {
     return await createBatch(request);
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Avvio non riuscito.";
+    const message = error instanceof Error ? error.message : "Could not start the batch.";
     return Response.json({ error: redactSecrets(message).slice(0, 400) }, { status: 500 });
   }
 }
@@ -56,6 +57,11 @@ async function createBatch(request: Request) {
     longSide?: number;
     variety?: number;
     lanes?: number;
+    visualStyle?: unknown;
+    lighting?: unknown;
+    framing?: unknown;
+    people?: unknown;
+    copySpace?: unknown;
   } | null;
 
   const orderText = body?.orderText?.trim() ?? "";
@@ -65,11 +71,11 @@ async function createBatch(request: Request) {
   const provider = providerForModel(modelId);
   const model = provider?.models.find((item) => item.id === modelId);
   if (orderText.length < 3 || !brief || !model) {
-    return Response.json({ error: "Ordine, lettura o modello incompleti." }, { status: 400 });
+    return Response.json({ error: "Theme, brief, or model is incomplete." }, { status: 400 });
   }
   if (!Number.isInteger(targetCount) || targetCount < 1 || targetCount > MAX_TARGET) {
     return Response.json(
-      { error: `Il numero di immagini buone deve essere tra 1 e ${MAX_TARGET}.` },
+      { error: `Good images must be between 1 and ${MAX_TARGET}.` },
       { status: 400 },
     );
   }
@@ -79,13 +85,13 @@ async function createBatch(request: Request) {
   }
   if (brief.ratios.some((item) => item.ratio.trim().toLowerCase() === "auto")) {
     return Response.json(
-      { error: "Il formato è quello che hai scelto. Non si usa auto." },
+      { error: "Use the aspect ratio you chose. Auto is not sent." },
       { status: 400 },
     );
   }
   if (!readLocalSettings().outputFolder) {
     return Response.json(
-      { error: "Scegli la cartella dove salvare i JPEG." },
+      { error: "Choose the folder where the JPEGs should be saved." },
       { status: 400 },
     );
   }
@@ -96,14 +102,17 @@ async function createBatch(request: Request) {
 
   const safetyCap = targetCount * SAFETY_MULTIPLIER;
   const variety = clampVariety(Number(body?.variety ?? 1));
-  const scenes = await planThemeScenes({ brief, count: safetyCap, variety });
+  const creative = parseCreative(body);
+  const scenes = await planThemeScenes({ brief, count: safetyCap, variety, creative });
   const plan = buildPlan({
     brief,
     modelId: model.id,
     safetyCap,
     scenes,
     variety,
+    creative,
   });
+  const outputFolder = readLocalSettings().outputFolder;
   const id = crypto.randomUUID();
   createJob({
     id,
@@ -117,6 +126,12 @@ async function createBatch(request: Request) {
     plan,
     longSide: clampLongSide(Number(body?.longSide)),
     generationLanes: clampGenerationLanes(Number(body?.lanes)),
+    visualStyle: creative.visualStyle,
+    lighting: creative.lighting,
+    framing: creative.framing,
+    people: creative.people,
+    copySpace: creative.copySpace,
+    outputFolder,
   });
   kickJob(id);
   return Response.json({ id }, { status: 201 });

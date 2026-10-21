@@ -2,9 +2,11 @@
 
 Desktop app for unattended microstock batches. The app runs on the user's computer. There is no central server and no credit ledger.
 
-The interface is Italian. Titles, descriptions, keywords, and generation prompts are English.
+The interface is English. Titles, descriptions, keywords, and generation prompts are English.
 
-Genesis is for PhotoKeyworder users. On launch, if no PhotoKeyworder API key is saved, the app shows a login screen and does not open the batch form. The key is checked with an empty `POST` to PhotoKeyworder (a missing image means the key is valid; 401 or 403 means it is not). A verified key is saved in the OS user-data folder (`secrets.json`, mode 0600) and is not shown again. Later launches open directly. The header badge “Account PhotoKeyworder attivo” can log out or switch keys. The OpenRouter key is entered on the main form. Neither key is compiled into the app.
+Genesis is for PhotoKeyworder users. On launch, if no PhotoKeyworder API key is saved, the app shows a login screen and does not open the batch form. The key is checked with an empty `POST` to PhotoKeyworder (a missing image means the key is valid; 401 or 403 means it is not). A verified key is saved in the OS user-data folder (`secrets.json`, mode 0600) and is not shown again. Later launches open directly. The header badge “PhotoKeyworder account active” can sign out or switch keys. The OpenRouter key is entered in the sidebar. Neither key is compiled into the app.
+
+The desktop layout is a studio: the batch form stays in a left sidebar, and the right side shows a live preview before a batch starts, then a four-stage progress bar (generation and culling, PhotoKeyworder metadata, 4x GPU upscale, save) with the image grid. A custom prompt is optional. When it is blank, Genesis writes varied prompts for the chosen theme. Visual style, lighting, framing, people, and copy space are stored on the job and written into every prompt.
 
 1. PhotoKeyworder token. Keywording is mandatory. A batch will not start without it.
 2. OpenRouter key. It pays for image generation and for culling.
@@ -32,7 +34,7 @@ The aspect ratio sent to OpenRouter is the nearest ratio that model accepts, nev
 
 The form can run 1, 2, or 4 generations at once (default 2). Each slot uses a different prompt. A prompt that culling rejects twice is abandoned. Near the target, new generations are capped to the number of kept images still needed. Upscale stays at two concurrent 4x Nomos8k processes.
 
-Culling prefers `qwen/qwen3-vl-235b-a22b-instruct` (about 0.0005 USD per check), then `anthropic/claude-haiku-5.5`, `google/gemini-3.1-flash-lite`, and `google/gemini-2.5-flash-lite`. The preview is resized to a long edge of about 1024 pixels. Parsing uses `google/gemini-2.5-flash`. Scene planning uses `google/gemini-3.1-flash-lite`, then a local bank of on-theme scenes. A saved model id that is no longer in the list falls back to FLUX 3 Klein. Every model generates photographs unless the theme is Illustrazioni e vettori or the custom prompt asks for an illustration.
+Culling prefers `qwen/qwen3-vl-235b-a22b-instruct` (about 0.0005 USD per check), then `anthropic/claude-haiku-5.5`, `google/gemini-3.1-flash-lite`, and `google/gemini-2.5-flash-lite`. The preview is resized to a long edge of about 1024 pixels. Parsing uses `google/gemini-2.5-flash`. Scene planning uses `google/gemini-3.1-flash-lite`, then a local bank of on-theme scenes. A saved model id that is no longer in the list falls back to FLUX 3 Klein. The visual-style control chooses a photograph, an illustration, or a 3D render. No People keeps hands and faces out of the prompt.
 
 | Role | Name | Id | Price shown |
 | --- | --- | --- | --- |

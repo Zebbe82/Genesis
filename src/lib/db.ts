@@ -36,6 +36,12 @@ export type JobRow = {
   plan_json: string;
   long_side: number;
   generation_lanes: number;
+  visual_style: string;
+  lighting: string;
+  framing: string;
+  people: string;
+  copy_space: string;
+  output_folder: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -125,6 +131,20 @@ function openDatabase(): DatabaseSync {
   if (!columns.some((column) => column.name === "generation_lanes")) {
     db.exec("ALTER TABLE jobs ADD COLUMN generation_lanes INTEGER NOT NULL DEFAULT 2");
   }
+  const creativeColumns: [string, string][] = [
+    ["visual_style", "TEXT NOT NULL DEFAULT 'photo'"],
+    ["lighting", "TEXT NOT NULL DEFAULT 'auto'"],
+    ["framing", "TEXT NOT NULL DEFAULT 'auto'"],
+    ["people", "TEXT NOT NULL DEFAULT 'auto'"],
+    ["copy_space", "TEXT NOT NULL DEFAULT 'auto'"],
+    ["output_folder", "TEXT"],
+  ];
+  const freshColumns = db.prepare("PRAGMA table_info(jobs)").all() as { name: string }[];
+  for (const [name, definition] of creativeColumns) {
+    if (!freshColumns.some((column) => column.name === name)) {
+      db.exec(`ALTER TABLE jobs ADD COLUMN ${name} ${definition}`);
+    }
+  }
   const imageColumns = db.prepare("PRAGMA table_info(images)").all() as { name: string }[];
   if (!imageColumns.some((column) => column.name === "agency_rel")) {
     db.exec("ALTER TABLE images ADD COLUMN agency_rel TEXT");
@@ -156,6 +176,12 @@ export function createJob(input: {
   plan: PlannedPrompt[];
   longSide: number;
   generationLanes?: number;
+  visualStyle?: string;
+  lighting?: string;
+  framing?: string;
+  people?: string;
+  copySpace?: string;
+  outputFolder?: string | null;
 }): void {
   const stamp = now();
   getDb()
@@ -163,8 +189,9 @@ export function createJob(input: {
       `INSERT INTO jobs (
         id, order_text, target_count, brief_json, model_id, auto_keyword, safety_cap,
         status, kept_count, attempt_count, keyword_status, simulation, plan_json,
-        long_side, generation_lanes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, 'off', ?, ?, ?, ?, ?, ?)`,
+        long_side, generation_lanes, visual_style, lighting, framing, people, copy_space,
+        output_folder, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, 'off', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       input.id,
@@ -178,6 +205,12 @@ export function createJob(input: {
       JSON.stringify(input.plan),
       input.longSide,
       input.generationLanes === 1 || input.generationLanes === 4 ? input.generationLanes : 2,
+      input.visualStyle || "photo",
+      input.lighting || "auto",
+      input.framing || "auto",
+      input.people || "auto",
+      input.copySpace || "auto",
+      input.outputFolder ?? null,
       stamp,
       stamp,
     );
@@ -358,7 +391,7 @@ export function absoluteImagePath(fileRel: string): string {
   const root = path.resolve(dataDir());
   const absolute = path.resolve(root, fileRel);
   if (!absolute.startsWith(root + path.sep)) {
-    throw new Error("Percorso immagine non valido");
+    throw new Error("Invalid image path");
   }
   return absolute;
 }
@@ -418,6 +451,12 @@ export function toJobView(row: JobRow): JobView {
     keywordCredits: fresh.keyword_credits,
     simulation: fresh.simulation === 1,
     longSide: fresh.long_side,
+    visualStyle: fresh.visual_style || "photo",
+    lighting: fresh.lighting || "auto",
+    framing: fresh.framing || "auto",
+    people: fresh.people || "auto",
+    copySpace: fresh.copy_space || "auto",
+    outputFolder: fresh.output_folder ?? null,
     createdAt: fresh.created_at,
     updatedAt: fresh.updated_at,
     images: listImages(fresh.id),
@@ -445,8 +484,21 @@ export function listJobSummaries(limit = 12): JobSummary[] {
       simulation: row.simulation === 1,
       keywordStatus: row.keyword_status,
       createdAt: row.created_at,
+      previewImageId: previewImageId(fresh.id),
+      outputFolder: fresh.output_folder ?? null,
     };
   });
+}
+
+function previewImageId(jobId: string): string | null {
+  const row = getDb()
+    .prepare(
+      `SELECT id FROM images
+       WHERE job_id = ? AND verdict = 'keep' AND file_rel IS NOT NULL
+       ORDER BY slot_index LIMIT 1`,
+    )
+    .get(jobId) as { id: string } | undefined;
+  return row?.id ?? null;
 }
 
 export function setImageVerdict(
@@ -462,7 +514,7 @@ export function setImageVerdict(
   }
 
   const change = (verdict === "keep" ? 1 : 0) - (row.verdict === "keep" ? 1 : 0);
-  const reason = verdict === "keep" ? "Tenuta a mano." : "Scartata a mano.";
+  const reason = verdict === "keep" ? "Kept manually." : "Rejected manually.";
   const db = getDb();
   db.exec("BEGIN");
   try {

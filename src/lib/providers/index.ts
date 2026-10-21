@@ -12,7 +12,7 @@ const registry: readonly ImageProvider[] = [openRouterImageProvider];
 
 for (const entry of imageCatalog) {
   if (!registry.some((item) => item.id === entry.id)) {
-    throw new Error(`Provider ${entry.id} non è collegato.`);
+    throw new Error(`Provider ${entry.id} is not connected.`);
   }
 }
 
@@ -22,7 +22,7 @@ export function imageProviders(): readonly ImageProvider[] {
 
 export function imageProvider(id = "openrouter"): ImageProvider {
   const found = registry.find((item) => item.id === id);
-  if (!found) throw new Error("Provider immagini sconosciuto.");
+  if (!found) throw new Error("Unknown image provider.");
   return found;
 }
 

@@ -15,7 +15,7 @@ export async function GET(
 ) {
   const { id } = await context.params;
   const row = getJobRow(id);
-  if (!row) return Response.json({ error: "Lotto non trovato." }, { status: 404 });
+  if (!row) return Response.json({ error: "Batch not found." }, { status: 404 });
   const images = listImages(id);
   if (!keptAreKeyworded(images)) {
     return Response.json({ error: DOWNLOAD_NEEDS_KEYWORDS }, { status: 409 });

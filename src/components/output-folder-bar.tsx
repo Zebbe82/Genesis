@@ -18,7 +18,7 @@ export function OutputFolderBar({
     setError(null);
     const bridge = genesisBridge();
     if (!bridge) {
-      setError("La cartella si sceglie nell'app Genesis.");
+      setError("Choose the folder in the Genesis app.");
       return;
     }
     const picked = await bridge.pickFolder();
@@ -32,12 +32,12 @@ export function OutputFolderBar({
       });
       const payload = (await response.json()) as { outputFolder?: string | null; error?: string };
       if (!response.ok || !payload.outputFolder) {
-        setError(payload.error ?? "Non riesco a salvare la cartella.");
+        setError(payload.error ?? "Could not save the folder.");
         return;
       }
       onFolder(payload.outputFolder);
     } catch {
-      setError("Non riesco a salvare la cartella.");
+      setError("Could not save the folder.");
     } finally {
       setBusy(false);
     }
@@ -47,21 +47,21 @@ export function OutputFolderBar({
     if (!folder) return;
     const bridge = genesisBridge();
     if (!bridge) {
-      setError("La cartella si apre nell'app Genesis.");
+      setError("Open the folder from the Genesis app.");
       return;
     }
     setError(null);
     const opened = await bridge.openFolder(folder);
-    if (!opened) setError("Non riesco ad aprire la cartella.");
+    if (!opened) setError("Could not open the folder.");
   }
 
   return (
     <div className="flex flex-col gap-2">
-      <span className="text-sm font-medium">Cartella</span>
+      <span className="text-sm font-medium">Destination folder</span>
       {folder ? (
         <p className="break-all text-sm text-muted-foreground">{folder}</p>
       ) : (
-        <p className="text-sm text-muted-foreground">Scegli la cartella dove salvare i JPEG.</p>
+        <p className="text-sm text-muted-foreground">Choose the folder where the JPEGs should be saved.</p>
       )}
       <div className="flex gap-2">
         <Button
@@ -72,7 +72,7 @@ export function OutputFolderBar({
           disabled={busy}
           onClick={() => void choose()}
         >
-          {folder ? "Cambia" : "Scegli"}
+          {folder ? "Change" : "Choose"}
         </Button>
         <Button
           id="folder-open"
@@ -82,7 +82,7 @@ export function OutputFolderBar({
           disabled={!folder}
           onClick={() => void open()}
         >
-          Apri
+          Open
         </Button>
       </div>
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
