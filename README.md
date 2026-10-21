@@ -34,7 +34,7 @@ The aspect ratio sent to OpenRouter is the nearest ratio that model accepts, nev
 
 The form can run 1, 2, or 4 generations at once (default 2). Each slot uses a different prompt. A prompt that culling rejects twice is abandoned. Near the target, new generations are capped to the number of kept images still needed. Upscale stays at two concurrent 4x Nomos8k processes.
 
-Culling prefers `qwen/qwen3-vl-235b-a22b-instruct` (about 0.0005 USD per check), then `anthropic/claude-haiku-5.5`, `google/gemini-3.1-flash-lite`, and `google/gemini-2.5-flash-lite`. The preview is resized to a long edge of about 1024 pixels. Parsing uses `google/gemini-2.5-flash`. Scene planning uses `google/gemini-3.1-flash-lite`, then a local bank of on-theme scenes. A saved model id that is no longer in the list falls back to FLUX 3 Klein. The visual-style control chooses a photograph, an illustration, or a 3D render. No People keeps hands and faces out of the prompt.
+Culling prefers GPT-5.6 Luna (`openai/gpt-5.6-luna`, about 0.0004 USD per check), then `qwen/qwen3-vl-235b-a22b-instruct`, `anthropic/claude-haiku-5.5`, and `google/gemini-3.1-flash-lite`. The preview is resized to a long edge of about 1024 pixels. Parsing uses `google/gemini-2.5-flash`. Scene planning uses `google/gemini-3.1-flash-lite`, then a local bank of on-theme scenes. A saved model id that is no longer in the list falls back to FLUX 3 Klein. The visual-style control chooses a photograph, an illustration, or a 3D render. No People keeps hands and faces out of the prompt.
 
 | Role | Name | Id | Price shown |
 | --- | --- | --- | --- |

@@ -6,17 +6,21 @@ export const MAX_TARGET = 250;
 
 /**
  * Chat model for brief parsing and prompt planning.
- * Culling prefers Qwen3 VL, then Haiku, then a Gemini Flash Lite.
+ * Vision QA prefers GPT-5.6 Luna, then Qwen3 VL, Haiku, and Gemini Flash Lite.
  */
 export const CHAT_MODEL = "google/gemini-2.5-flash";
-export const CULL_MODEL_PREFERRED = "qwen/qwen3-vl-235b-a22b-instruct";
+export const CULL_MODEL_PREFERRED = "openai/gpt-5.6-luna";
+export const CULL_MODEL_LABEL = "GPT-5.6 Luna";
 export const CULL_MODEL_FALLBACKS = [
+  "qwen/qwen3-vl-235b-a22b-instruct",
   "anthropic/claude-haiku-5.5",
   "google/gemini-3.1-flash-lite",
-  "google/gemini-2.5-flash-lite",
 ] as const;
-/** Published estimate for one culling look, not added to the image price. */
-export const CULL_USD_PER_CHECK = 0.0005;
+/**
+ * Published estimate for one culling look, not added to the image price.
+ * GPT-5.6 Luna is about $0.20/M input and $1.20/M output, ~$0.0004 per check.
+ */
+export const CULL_USD_PER_CHECK = 0.0004;
 export const DEFAULT_MODEL_ID = "black-forest-labs/flux-3-image-klein";
 
 export type StockModel = {
@@ -38,7 +42,7 @@ export function formatUsd(value: number): string {
     style: "currency",
     currency: "USD",
     minimumFractionDigits: 3,
-    maximumFractionDigits: 3,
+    maximumFractionDigits: 4,
   }).format(value);
 }
 

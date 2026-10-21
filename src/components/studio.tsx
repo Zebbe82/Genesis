@@ -31,7 +31,7 @@ import {
 import { genesisBridge } from "@/lib/desktop";
 import { isParserMiss, shownCullReason } from "@/lib/cull-reason";
 import { keptAreKeyworded, keptAreUpscaled } from "@/lib/delivery";
-import { CULL_USD_PER_CHECK, estimateCost, formatUsd, getModel, modelMenuLabel, previewRatio, resolveModelId } from "@/lib/models";
+import { CULL_MODEL_LABEL, CULL_USD_PER_CHECK, estimateCost, formatUsd, getModel, modelMenuLabel, previewRatio, resolveModelId } from "@/lib/models";
 import { imageCatalog } from "@/lib/providers/catalog";
 import { batchProgress, imageStep } from "@/lib/pipeline";
 import { MAX_LONG_SIDE, MIN_LONG_SIDE, isRatio } from "@/lib/ratios";
@@ -455,7 +455,7 @@ export function Studio({ jobId }: { jobId?: string }) {
               </p>
               <p className="mt-1 text-xs leading-5 text-neutral-400">
                 {targetCount} good images · {model.name} · {lanes} {lanes === 1 ? "lane" : "lanes"}. Generation uses a safety cap of 3×.
-                Culling is about {formatUsd(CULL_USD_PER_CHECK)} per check. Variety does not change the price.
+                QA culling uses {CULL_MODEL_LABEL}, about {formatUsd(CULL_USD_PER_CHECK)} per check. Variety does not change the price.
               </p>
             </div>
           ) : null}

@@ -253,7 +253,7 @@ async function modelHasEndpoints(id: string): Promise<boolean> {
   }
 }
 
-/** Prefer Qwen3 VL. Then Haiku, then Gemini Flash Lite. */
+/** Prefer GPT-5.6 Luna. Then Qwen3 VL, Haiku, and Gemini Flash Lite. */
 export async function cullModelId(): Promise<string> {
   if (cullModelCache && Date.now() - cullModelCache.at < 10 * 60_000) {
     return cullModelCache.id;

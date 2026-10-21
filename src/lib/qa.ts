@@ -268,6 +268,8 @@ export async function reviewImage(
     .resize({ width: 1024, height: 1024, fit: "inside", withoutEnlargement: true })
     .jpeg({ quality: 80 })
     .toBuffer();
+  // Primary vision model is GPT-5.6 Luna (openai/gpt-5.6-luna). cullModelId
+  // falls back to Qwen3 VL, Claude Haiku, then Gemini Flash Lite.
   const model = await cullModelId();
 
   const creative: CreativeControls = parseCreative(creativeInput);

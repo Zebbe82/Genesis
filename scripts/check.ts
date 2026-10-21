@@ -539,10 +539,13 @@ assert.equal(getModel("qwen/qwen-image-2.1-turbo")?.usdPerImage, 0.018);
 assert.equal(getModel("google/gemini-2.5-flash-image")?.name, "Nano Banana");
 assert.equal(getModel("google/gemini-2.5-flash-image")?.usdPerImage, 0.039);
 assert.equal(getModel("google/gemini-2.5-flash-image")?.priceIsEstimate, true);
-assert.equal(CULL_MODEL_PREFERRED, "qwen/qwen3-vl-235b-a22b-instruct");
-assert.equal(CULL_MODEL_FALLBACKS[0], "anthropic/claude-haiku-5.5");
-assert.equal(CULL_MODEL_FALLBACKS.includes("google/gemini-3.1-flash-lite"), true);
-assert.equal(CULL_USD_PER_CHECK, 0.0005);
+assert.equal(CULL_MODEL_PREFERRED, "openai/gpt-5.6-luna");
+assert.deepEqual([...CULL_MODEL_FALLBACKS], [
+  "qwen/qwen3-vl-235b-a22b-instruct",
+  "anthropic/claude-haiku-5.5",
+  "google/gemini-3.1-flash-lite",
+]);
+assert.equal(CULL_USD_PER_CHECK, 0.0004);
 assert.equal(MODELS.length, 8);
 assert.equal(MODELS[0]?.id, DEFAULT_MODEL_ID);
 for (const model of MODELS) {
@@ -553,6 +556,7 @@ for (const model of MODELS) {
 assert.equal(formatUsd(0.007), "$0.007");
 assert.equal(formatUsd(0.008), "$0.008");
 assert.equal(formatUsd(0.039), "$0.039");
+assert.equal(formatUsd(0.0004), "$0.0004");
 assert.equal(
   modelMenuLabel(getModel("black-forest-labs/flux-3-image-klein")!),
   "FLUX 3 Klein · ~$0.008",
@@ -564,7 +568,7 @@ assert.equal(
 const fluxCost = estimateCost(DEFAULT_MODEL_ID, 25);
 assert.equal(fluxCost.perImage, 0.008);
 assert.equal(fluxCost.usd, 25 * 3 * 0.008);
-assert.equal(fluxCost.cullPerCheck, 0.0005);
+assert.equal(fluxCost.cullPerCheck, 0.0004);
 assert.equal(estimateCost("google/gemini-2.5-flash-image", 10).perImage, 0.039);
 assert.equal(outputResolution("1.5K"), "1.5K");
 assert.throws(() => outputResolution("2K"));
