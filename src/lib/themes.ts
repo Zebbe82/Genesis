@@ -142,11 +142,12 @@ export function stockBrief(input: {
       : "photo");
   const direction =
     input.themeIt === CUSTOM_THEME ? "" : input.customPrompt.trim();
+  const nonPhoto = visualStyle === "illustration" || visualStyle === "render3d";
   return {
     themeIt: subject,
     themeEn: input.themeIt === CUSTOM_THEME ? subject : known?.en || subject,
-    photoCount: visualStyle === "illustration" ? 0 : input.targetCount,
-    illustrationCount: visualStyle === "illustration" ? input.targetCount : 0,
+    photoCount: nonPhoto ? 0 : input.targetCount,
+    illustrationCount: nonPhoto ? input.targetCount : 0,
     ratios: [{ ratio: input.ratio, count: input.targetCount }],
     frames: false,
     centralCopyspace: false,

@@ -8,6 +8,7 @@ import { OutputFolderBar } from "@/components/output-folder-bar";
 import { SecretsPanel } from "@/components/secrets-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -86,6 +87,7 @@ type SidebarMemory = {
   longSide?: number;
   targetKept?: number;
   compoundKeywords?: boolean;
+  upscaleEnabled?: boolean;
   outputDir?: string | null;
 };
 
@@ -116,6 +118,7 @@ export function Studio({ jobId }: { jobId?: string }) {
   const [modelId, setModelId] = useState(resolveModelId(models[0]?.id));
   const [lanes, setLanes] = useState<(typeof LANE_CHOICES)[number]>(2);
   const [compoundKeywords, setCompoundKeywords] = useState(false);
+  const [upscaleEnabled, setUpscaleEnabled] = useState(true);
   const [ratio, setRatio] = useState<string>("3:2");
   const [customRatio, setCustomRatio] = useState("32:9");
   const [ratioCustom, setRatioCustom] = useState(false);
@@ -168,14 +171,25 @@ export function Studio({ jobId }: { jobId?: string }) {
       setCustomKeep(!KEEP_PRESETS.includes(memory.targetKept as (typeof KEEP_PRESETS)[number]));
     }
     if (typeof memory.compoundKeywords === "boolean") setCompoundKeywords(memory.compoundKeywords);
+    if (typeof memory.upscaleEnabled === "boolean") setUpscaleEnabled(memory.upscaleEnabled);
     loadStatus();
     void fetch("/api/settings", { cache: "no-store" })
       .then((response) => response.json())
-      .then((payload: { outputFolder?: string | null; compoundKeywords?: boolean }) => {
+      .then((payload: { outputFolder?: string | null; compoundKeywords?: boolean; upscaleEnabled?: boolean }) => {
         const savedFolder = typeof memory.outputDir === "string" ? memory.outputDir : null;
         const serverFolder = payload.outputFolder ?? null;
         setFolder(savedFolder || serverFolder);
         if (typeof memory.compoundKeywords !== "boolean") setCompoundKeywords(payload.compoundKeywords === true);
+        if (typeof memory.upscaleEnabled !== "boolean" && typeof payload.upscaleEnabled === "boolean") {
+          setUpscaleEnabled(payload.upscaleEnabled);
+        }
+        if (typeof memory.upscaleEnabled === "boolean" && memory.upscaleEnabled !== payload.upscaleEnabled) {
+          void fetch("/api/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ upscaleEnabled: memory.upscaleEnabled }),
+          });
+        }
         if (savedFolder && savedFolder !== serverFolder) {
           void fetch("/api/settings", {
             method: "POST",
@@ -210,6 +224,7 @@ export function Studio({ jobId }: { jobId?: string }) {
       longSide,
       targetKept: targetCount,
       compoundKeywords,
+      upscaleEnabled,
       outputDir: folder,
     };
     window.localStorage.setItem(SIDEBAR_KEY, JSON.stringify(memory));
@@ -232,6 +247,7 @@ export function Studio({ jobId }: { jobId?: string }) {
     longSide,
     targetCount,
     compoundKeywords,
+    upscaleEnabled,
     folder,
   ]);
 
@@ -266,6 +282,29 @@ export function Studio({ jobId }: { jobId?: string }) {
     } catch {
       setCompoundKeywords(previous);
       setError("Could not save the keyword style.");
+    }
+  }
+
+  async function saveUpscale(next: boolean) {
+    const previous = upscaleEnabled;
+    setUpscaleEnabled(next);
+    setError(null);
+    try {
+      const response = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ upscaleEnabled: next }),
+      });
+      const payload = (await response.json()) as { upscaleEnabled?: boolean; error?: string };
+      if (!response.ok) {
+        setUpscaleEnabled(previous);
+        setError(payload.error ?? "Could not save the upscale choice.");
+        return;
+      }
+      setUpscaleEnabled(payload.upscaleEnabled !== false);
+    } catch {
+      setUpscaleEnabled(previous);
+      setError("Could not save the upscale choice.");
     }
   }
 
@@ -305,6 +344,7 @@ export function Studio({ jobId }: { jobId?: string }) {
           framing,
           people,
           copySpace,
+          upscaleEnabled,
         }),
       });
       const raw = await response.text();
@@ -641,6 +681,19 @@ export function Studio({ jobId }: { jobId?: string }) {
             </select>
             <p className="text-xs text-neutral-400">{compoundKeywords ? "Example: shopping mall." : "Example: shopping, mall."}</p>
           </Field>
+          <div className="flex items-start gap-3 rounded-xl bg-[#262626] px-3 py-3">
+            <Checkbox
+              id="upscale-enabled"
+              checked={upscaleEnabled}
+              onCheckedChange={(checked) => void saveUpscale(checked === true)}
+            />
+            <label htmlFor="upscale-enabled" className="grid gap-1 text-sm text-neutral-100">
+              <span className="font-medium">4x AI Upscale before export</span>
+              <span className="text-xs leading-5 text-neutral-400">
+                Uncheck to export native resolution with embedded keywords if you use your own external upscaler.
+              </span>
+            </label>
+          </div>
           <SecretsPanel onSaved={loadStatus} />
           {cost && model ? (
             <div className="rounded-xl bg-[#262626] px-3 py-3">
@@ -906,7 +959,13 @@ function BatchWorkspace({ id, onStatus }: { id: string; onStatus: (status: strin
     async function tick() {
       const payload = await load().catch(() => null);
       if (stop || !payload) return;
-      if (payload.status === "running" || payload.keywordStatus === "running" || payload.upscale) {
+      if (
+        payload.status === "running" ||
+        payload.keywordStatus === "running" ||
+        payload.upscale ||
+        payload.pipelineStage === "keyword" ||
+        payload.pipelineStage === "export"
+      ) {
         timer = setTimeout(() => void tick(), 1200);
       }
     }
@@ -975,7 +1034,7 @@ function BatchWorkspace({ id, onStatus }: { id: string; onStatus: (status: strin
       </div>
       <section className="rounded-2xl bg-[#262626] px-4 py-3" aria-live="polite">
         <div className="mb-3 flex items-start justify-between gap-3">
-          <p className="text-sm text-neutral-300">{job.status === "stopped" ? "Batch stopped by user" : "Four stages"}</p>
+          <p className="text-sm text-neutral-300">{progress.stepTitle}</p>
           {job.status === "running" ? (
             <Button
               id="stop-button-panel"

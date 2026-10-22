@@ -51,6 +51,39 @@ const CHRISTMAS_SCENES = [
   "A quiet Christmas morning with unopened parcels by the window",
 ];
 
+/**
+ * Quirky, ironic, and out-of-context twists for any theme.
+ * Used only when variety is above 0.25. Classic banks stay literal.
+ */
+const TWIST_PATTERNS = [
+  "A {theme} biker in a leather jacket riding a chopper",
+  "A {theme} DJ working a club turntable late at night",
+  "A {theme} mechanic stretched under a raised hood",
+  "A {theme} extreme athlete frozen mid-stunt",
+  "A {theme} rockstar under a small stage spotlight",
+  "A {theme} surfer carrying a board toward the water",
+  "A {theme} figure lounging on a tropical beach with a surfboard",
+  "A {theme} figure in a desert diner booth at noon",
+  "A {theme} scene in a laundromat at midnight",
+  "A {theme} camping setup in a jungle clearing",
+  "A stressed, exhausted {theme} figure over a mountain of bills and spreadsheets",
+  "A {theme} figure having a stiff drink at a dim bar counter",
+  "A {theme} figure taking a cigarette break in a back alley",
+  "A {theme} figure buried under a storm of sticky notes",
+  "A {theme} figure falling asleep at a cluttered desk",
+  "A {theme} figure stuck in bumper-to-bumper traffic",
+  "A {theme} figure struggling with a self-checkout machine",
+  "A {theme} figure untangling a nest of cables",
+  "A {theme} figure in video-call chaos with too many windows",
+];
+
+/** Share of quirky scenes. Zero at or below 0.25, about 0.55 at variety 1. */
+export function twistShare(variety: number): number {
+  if (!(variety > 0.25)) return 0;
+  const span = Math.min(1, variety);
+  return Math.round((((span - 0.25) / 0.75) * 0.55) * 1000) / 1000;
+}
+
 /** Coherent scenes for any other theme. The theme is the subject, not a second random object. */
 const GENERIC_PATTERNS = [
   "A family meal centered on {theme}",
@@ -105,7 +138,11 @@ function withTheme(scene: string, themeEn: string): string {
   return `${trimmed}. This is a coherent ${themeEn} scene`;
 }
 
-/** Drafts first, then on-theme templates. Near-duplicates are skipped. Never a foreign noun. */
+function twistScenes(theme: string): string[] {
+  return TWIST_PATTERNS.map((pattern) => pattern.replaceAll("{theme}", theme));
+}
+
+/** Drafts first, then classic scenes, with quirky twists once variety is above 0.25. */
 export function assembleThemeScenes(input: {
   themeEn: string;
   drafts: readonly string[];
@@ -117,30 +154,34 @@ export function assembleThemeScenes(input: {
   const variety = Number.isFinite(input.variety) ? Math.min(1, Math.max(0, input.variety)) : 1;
   const local = scenesForTheme(theme).map((item) => item.scene);
   const width = variety <= 0 ? 1 : Math.max(1, Math.round(1 + (local.length - 1) * variety));
-  const candidates = [
-    ...input.drafts.map((scene) => withTheme(scene, theme)),
-    ...local.slice(0, width),
-  ];
+  const classic = local.slice(0, width);
+  const twists = twistShare(variety) > 0 ? twistScenes(theme) : [];
+  const mixed: string[] = input.drafts.map((scene) => withTheme(scene, theme));
+  let classicIndex = 0;
+  let twistIndex = 0;
+  while (mixed.length < Math.max(input.count, classic.length + twists.length) && (classicIndex < classic.length || twistIndex < twists.length)) {
+    const wantTwist =
+      twists.length > 0 &&
+      twistIndex < Math.round((classicIndex + twistIndex + 1) * twistShare(variety));
+    if ((wantTwist || classicIndex >= classic.length) && twistIndex < twists.length) {
+      mixed.push(withTheme(twists[twistIndex] ?? "", theme));
+      twistIndex += 1;
+      continue;
+    }
+    if (classicIndex < classic.length) {
+      mixed.push(classic[classicIndex] ?? "");
+      classicIndex += 1;
+      continue;
+    }
+    break;
+  }
   const chosen: string[] = [];
   const accepted: Concept[] = (input.avoid ?? []).map((scene) => conceptOf(scene, [theme]));
-  for (const candidate of candidates) {
+  for (const candidate of mixed) {
     if (chosen.length >= input.count) break;
     const concept = conceptOf(candidate, [theme]);
     if (accepted.some((previous) => conceptsConflict(previous, concept, variety))) continue;
     chosen.push(candidate);
-    accepted.push(concept);
-  }
-  let extra = chosen.length;
-  while (chosen.length < input.count) {
-    const base = chosen[extra % Math.max(chosen.length, 1)] ?? `A scene about ${theme}`;
-    extra += 1;
-    const again = `${base}. Another ${theme} frame ${extra}`;
-    const concept = conceptOf(again, [theme]);
-    if (variety > 0 && accepted.some((previous) => conceptsConflict(previous, concept, variety))) {
-      if (extra > input.count + candidates.length + 5) break;
-      continue;
-    }
-    chosen.push(again);
     accepted.push(concept);
   }
   return chosen.slice(0, input.count);

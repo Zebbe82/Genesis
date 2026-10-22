@@ -64,6 +64,7 @@ async function createBatch(request: Request) {
     framing?: unknown;
     people?: unknown;
     copySpace?: unknown;
+    upscaleEnabled?: unknown;
   } | null;
 
   const orderText = body?.orderText?.trim() ?? "";
@@ -116,7 +117,9 @@ async function createBatch(request: Request) {
     creative,
     directText: direct ? brief.themeEn : undefined,
   });
-  const outputFolder = readLocalSettings().outputFolder;
+  const settings = readLocalSettings();
+  const outputFolder = settings.outputFolder;
+  const upscaleEnabled = typeof body?.upscaleEnabled === "boolean" ? body.upscaleEnabled : settings.upscaleEnabled;
   const id = crypto.randomUUID();
   createJob({
     id,
@@ -136,6 +139,7 @@ async function createBatch(request: Request) {
     people: creative.people,
     copySpace: creative.copySpace,
     outputFolder,
+    upscaleEnabled,
   });
   kickJob(id);
   return Response.json({ id }, { status: 201 });

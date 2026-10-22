@@ -35,6 +35,8 @@ export type PlannedPrompt = {
 
 export type JobStatus = "running" | "done" | "failed" | "stopped";
 
+export type PipelineStage = "generate" | "keyword" | "export" | "done";
+
 export type KeywordStatus =
   | "off"
   | "missing_token"
@@ -68,6 +70,8 @@ export type JobImage = {
   description: string | null;
   keywords: string[] | null;
   agencyReady: boolean;
+  /** "skipped" when the user exported native resolution. "done" after 4x upscale. */
+  upscaleStatus?: "done" | "skipped" | "failed" | null;
 };
 
 export type JobView = {
@@ -94,6 +98,9 @@ export type JobView = {
   people: string;
   copySpace: string;
   outputFolder: string | null;
+  /** Snapshotted when the batch starts. Default is on. */
+  upscaleEnabled: boolean;
+  pipelineStage: PipelineStage;
   createdAt: string;
   updatedAt: string;
   images: JobImage[];

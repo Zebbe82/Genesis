@@ -48,7 +48,7 @@ import {
   photoKeyworderAuthFailure,
   shapeKeywords,
 } from "../src/lib/photokeyworder";
-import { interpretReview, settleReview } from "../src/lib/qa";
+import { holisticInspectorPrompt, interpretReview, settleReview } from "../src/lib/qa";
 import { beginUpscale, currentUpscale, endUpscale } from "../src/lib/upscale-progress";
 import { generationBlocker, keywordBlocker } from "../src/lib/preflight";
 import { redactSecrets } from "../src/lib/redact";
@@ -72,10 +72,10 @@ import {
 } from "../src/lib/settings";
 import { simulateImage } from "../src/lib/simulate";
 import { parseCreative } from "../src/lib/creative";
-import { DIRECT_VARIETY } from "../src/lib/scene-plan";
+import { DIRECT_VARIETY, scenePlannerSystem } from "../src/lib/scene-plan";
 import { DESTINATION_REQUIRED } from "../src/lib/user-messages";
 import { CUSTOM_THEME, lottoSubject, stockBrief, themeChoices, wantsIllustration } from "../src/lib/themes";
-import { scenesForTheme } from "../src/lib/theme-scenes";
+import { assembleThemeScenes, scenesForTheme, twistShare } from "../src/lib/theme-scenes";
 import { writeStockMetadata } from "../src/lib/metadata";
 import {
   DOWNLOAD_NEEDS_UPSCALE,
@@ -381,10 +381,14 @@ const lockedPlan = buildPlan({
 });
 for (const slot of lockedPlan) {
   assert.equal(slot.style, "render3d");
-  assert.match(slot.prompt, /3D studio render/);
-  assert.match(slot.prompt, /golden hour/);
-  assert.match(slot.prompt, /flat lay/i);
+  assert.match(slot.prompt, /3D stylized studio render/);
+  assert.match(slot.prompt, /NOT a real-world photograph/);
+  assert.match(slot.prompt, /top-down composition/);
+  assert.equal(/\bCamera:/.test(slot.prompt), false);
+  assert.equal(/\b(golden hour|window light|DSLR|shallow depth of field)\b/i.test(slot.prompt), false);
   assert.match(slot.prompt, /No people/);
+  assert.match(slot.prompt, /no gloved hands/i);
+  assert.match(slot.prompt, /no human limbs/i);
   assert.match(slot.prompt, /copy space/i);
   assert.equal(/\b(child|children|person|people|family)\b/i.test(slot.prompt.split("No people")[0] ?? ""), false);
 }
@@ -424,6 +428,8 @@ const progress = batchProgress(
     people: "auto",
     copySpace: "auto",
     outputFolder: "D:\\Stock\\Christmas",
+    upscaleEnabled: true,
+    pipelineStage: "export",
     createdAt: "",
     updatedAt: "",
     upscale: { done: 1, total: 6 },
@@ -452,6 +458,90 @@ assert.equal(progress.stages[1]?.detail, "Keywording image 4 of 6...");
 assert.equal(progress.stages[2]?.detail, "Upscaling image 2 of 6...");
 assert.equal(progress.stages[3]?.detail, "2 / 6 saved to D:\\Stock\\Christmas");
 assert.equal(progress.percent, 54);
+assert.equal(progress.stepTitle, "Step 2/3: Bulk Keywording (10x)");
+const illustratedPlan = buildPlan({
+  brief: {
+    themeIt: "Christmas",
+    themeEn: "Christmas",
+    photoCount: 0,
+    illustrationCount: 2,
+    ratios: [{ ratio: "3:2", count: 2 }],
+    frames: false,
+    centralCopyspace: false,
+    noText: true,
+    notes: [],
+  },
+  modelId: "black-forest-labs/flux-3-image-klein",
+  safetyCap: 2,
+  variety: 1,
+  creative: {
+    visualStyle: "illustration",
+    lighting: "auto",
+    framing: "auto",
+    people: "none",
+    copySpace: "auto",
+  },
+});
+for (const slot of illustratedPlan) {
+  assert.equal(slot.style, "illustration");
+  assert.equal((slot.prompt.match(/2D flat vector digital illustration/g) ?? []).length >= 2, true);
+  assert.match(slot.prompt, /Palette & shading: flat vector colors, crisp graphic outlines, 2D editorial illustration/);
+  assert.match(slot.prompt, /no gloved hands/i);
+  assert.equal(/\bCamera:/.test(slot.prompt), false);
+  assert.equal(/\b(window light|soft diffused studio light|DSLR|shallow depth of field)\b/i.test(slot.prompt), false);
+}
+const renderBrief = stockBrief({
+  themeIt: "Christmas",
+  customPrompt: "",
+  targetCount: 4,
+  ratio: "3:2",
+  visualStyle: "render3d",
+});
+assert.equal(renderBrief.photoCount, 0);
+assert.equal(renderBrief.illustrationCount, 4);
+assert.equal(twistShare(0.1), 0);
+assert.equal(twistShare(0.25), 0);
+assert.equal(twistShare(1), 0.55);
+const classicScenes = assembleThemeScenes({ themeEn: "Christmas", drafts: [], count: 8, variety: 0.1 });
+assert.equal(classicScenes.some((scene) => /biker|tropical beach|laundromat|self-checkout/i.test(scene)), false);
+assert.equal(classicScenes.some((scene) => /Another Christmas frame/.test(scene)), false);
+const quirkyScenes = assembleThemeScenes({ themeEn: "Christmas", drafts: [], count: 20, variety: 1 });
+assert.equal(quirkyScenes.some((scene) => /biker|tropical beach|laundromat|sticky notes|self-checkout/i.test(scene)), true);
+assert.equal(quirkyScenes.some((scene) => /Another Christmas frame/.test(scene)), false);
+const illustrationPlanner = scenePlannerSystem(1, {
+  visualStyle: "illustration",
+  lighting: "auto",
+  framing: "auto",
+  people: "none",
+  copySpace: "auto",
+});
+assert.match(illustrationPlanner, /Do not mention a camera/);
+assert.equal(/camera angles/i.test(illustrationPlanner), false);
+assert.match(illustrationPlanner, /2D flat vector digital illustration/);
+const dangling = interpretReview(
+  '{"keep":false,"defect":"anatomy","reason":"A gloved hand holds the."}',
+);
+assert.equal(dangling?.verdict, "reject");
+assert.equal(/holds the\.?$/i.test(dangling?.reason ?? ""), false);
+const styleMiss = interpretReview(
+  '{"keep":false,"defect":"style_mismatch","reason":"The submitted image is a."}',
+  { style: "illustration" },
+);
+assert.equal(styleMiss?.verdict, "reject");
+assert.equal(styleMiss?.reason, "The image is a realistic photograph instead of the requested illustration.");
+const cutVerdict = settleReview('{"keep":');
+assert.equal(cutVerdict.verdict, "reject");
+assert.equal(cutVerdict.reason.includes("cut off"), true);
+const inspector = holisticInspectorPrompt(
+  { visualStyle: "illustration", lighting: "auto", framing: "auto", people: "none", copySpace: "auto" },
+  "Santa on a motorcycle",
+);
+assert.match(inspector, /does NOT support its weight/);
+assert.match(inspector, /The image is a realistic photograph instead of the requested illustration/);
+assert.match(inspector, /Visible person or hand in a No People batch/);
+assert.match(inspector, /NEVER reject an image because its scenario is quirky/);
+assert.match(inspector, /Santa on a motorcycle/);
+assert.equal(inspector.includes("HAND & FINGER ANATOMY INSPECTION"), false);
 assert.equal(getModel("recraft/recraft-v4.1-flash")?.role, "photo");
 const pourPlan = buildPlan({
   brief: {
@@ -738,7 +828,7 @@ async function main() {
   assert.equal(imageProviders()[0]?.id, "openrouter");
   assert.equal(imageProviders()[0]?.secretField, "openrouter");
   assert.equal(imageProviders()[0]?.models.length, 8);
-  assert.deepEqual(readLocalSettings(), { outputFolder: null, compoundKeywords: false });
+  assert.deepEqual(readLocalSettings(), { outputFolder: null, compoundKeywords: false, upscaleEnabled: true });
   const exportDir = fs.mkdtempSync(path.join(os.tmpdir(), "lotto-export-"));
   const savedSettings = updateLocalSettings({ outputFolder: exportDir, compoundKeywords: false });
   assert.equal(savedSettings.outputFolder, path.resolve(exportDir));
@@ -746,6 +836,10 @@ async function main() {
   const keptFolder = updateLocalSettings({ compoundKeywords: true });
   assert.equal(keptFolder.outputFolder, path.resolve(exportDir));
   assert.equal(keptFolder.compoundKeywords, true);
+  assert.equal(keptFolder.upscaleEnabled, true);
+  const upscaleOff = updateLocalSettings({ upscaleEnabled: false });
+  assert.equal(upscaleOff.upscaleEnabled, false);
+  assert.equal(updateLocalSettings({ upscaleEnabled: true }).upscaleEnabled, true);
   const gone = path.join(exportDir, "missing-folder");
   fs.writeFileSync(
     path.join(dir, "settings.json"),

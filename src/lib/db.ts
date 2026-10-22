@@ -42,6 +42,8 @@ export type JobRow = {
   people: string;
   copy_space: string;
   output_folder: string | null;
+  upscale_enabled: number;
+  pipeline_stage: string;
   created_at: string;
   updated_at: string;
 };
@@ -64,6 +66,7 @@ type ImageRow = {
   description: string | null;
   keywords_json: string | null;
   agency_rel: string | null;
+  upscale_status: string | null;
   created_at: string;
 };
 
@@ -138,6 +141,8 @@ function openDatabase(): DatabaseSync {
     ["people", "TEXT NOT NULL DEFAULT 'auto'"],
     ["copy_space", "TEXT NOT NULL DEFAULT 'auto'"],
     ["output_folder", "TEXT"],
+    ["upscale_enabled", "INTEGER NOT NULL DEFAULT 1"],
+    ["pipeline_stage", "TEXT NOT NULL DEFAULT 'generate'"],
   ];
   const freshColumns = db.prepare("PRAGMA table_info(jobs)").all() as { name: string }[];
   for (const [name, definition] of creativeColumns) {
@@ -151,6 +156,9 @@ function openDatabase(): DatabaseSync {
   }
   if (!imageColumns.some((column) => column.name === "cull_json")) {
     db.exec("ALTER TABLE images ADD COLUMN cull_json TEXT");
+  }
+  if (!imageColumns.some((column) => column.name === "upscale_status")) {
+    db.exec("ALTER TABLE images ADD COLUMN upscale_status TEXT");
   }
   return db;
 }
@@ -182,6 +190,7 @@ export function createJob(input: {
   people?: string;
   copySpace?: string;
   outputFolder?: string | null;
+  upscaleEnabled?: boolean;
 }): void {
   const stamp = now();
   getDb()
@@ -190,8 +199,8 @@ export function createJob(input: {
         id, order_text, target_count, brief_json, model_id, auto_keyword, safety_cap,
         status, kept_count, attempt_count, keyword_status, simulation, plan_json,
         long_side, generation_lanes, visual_style, lighting, framing, people, copy_space,
-        output_folder, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, 'off', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        output_folder, upscale_enabled, pipeline_stage, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, 'off', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'generate', ?, ?)`,
     )
     .run(
       input.id,
@@ -211,6 +220,7 @@ export function createJob(input: {
       input.people || "auto",
       input.copySpace || "auto",
       input.outputFolder ?? null,
+      input.upscaleEnabled === false ? 0 : 1,
       stamp,
       stamp,
     );
@@ -241,6 +251,7 @@ export function updateJob(
     keywordStatus: KeywordStatus;
     keywordError: string | null;
     keywordCredits: number | null;
+    pipelineStage: "generate" | "keyword" | "export" | "done";
   }>,
 ): void {
   const current = getJobRow(id);
@@ -249,7 +260,7 @@ export function updateJob(
     .prepare(
       `UPDATE jobs SET
         status = ?, kept_count = ?, attempt_count = ?, error = ?,
-        keyword_status = ?, keyword_error = ?, keyword_credits = ?, updated_at = ?
+        keyword_status = ?, keyword_error = ?, keyword_credits = ?, pipeline_stage = ?, updated_at = ?
       WHERE id = ?`,
     )
     .run(
@@ -262,6 +273,7 @@ export function updateJob(
       patch.keywordCredits === undefined
         ? current.keyword_credits
         : patch.keywordCredits,
+      patch.pipelineStage ?? current.pipeline_stage ?? "generate",
       now(),
       id,
     );
@@ -368,6 +380,10 @@ function imageFromRow(row: ImageRow): JobImage {
       ? (JSON.parse(row.keywords_json) as string[])
       : null,
     agencyReady: agencyFileReady(row.agency_rel),
+    upscaleStatus:
+      row.upscale_status === "done" || row.upscale_status === "skipped" || row.upscale_status === "failed"
+        ? row.upscale_status
+        : null,
   };
 }
 
@@ -463,6 +479,11 @@ export function toJobView(row: JobRow): JobView {
     people: fresh.people || "auto",
     copySpace: fresh.copy_space || "auto",
     outputFolder: fresh.output_folder ?? null,
+    upscaleEnabled: fresh.upscale_enabled !== 0,
+    pipelineStage:
+      fresh.pipeline_stage === "keyword" || fresh.pipeline_stage === "export" || fresh.pipeline_stage === "done"
+        ? fresh.pipeline_stage
+        : "generate",
     createdAt: fresh.created_at,
     updatedAt: fresh.updated_at,
     images: listImages(fresh.id),
@@ -553,4 +574,8 @@ export function saveImageKeywords(
 
 export function saveImageAgency(imageId: string, agencyRel: string): void {
   getDb().prepare("UPDATE images SET agency_rel = ? WHERE id = ?").run(agencyRel, imageId);
+}
+
+export function saveImageUpscaleStatus(imageId: string, status: "done" | "skipped" | "failed"): void {
+  getDb().prepare("UPDATE images SET upscale_status = ? WHERE id = ?").run(status, imageId);
 }

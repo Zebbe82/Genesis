@@ -5,6 +5,8 @@ import { dataDir } from "./db";
 export type LocalSettings = {
   outputFolder: string | null;
   compoundKeywords: boolean;
+  /** 4x GPU upscale before export. Missing key means on. */
+  upscaleEnabled: boolean;
 };
 
 function settingsPath(): string {
@@ -27,20 +29,23 @@ export function readLocalSettings(): LocalSettings {
     const parsed = JSON.parse(fs.readFileSync(settingsPath(), "utf8")) as {
       outputFolder?: unknown;
       compoundKeywords?: unknown;
+      upscaleEnabled?: unknown;
     };
     const folder = typeof parsed.outputFolder === "string" ? usableFolder(parsed.outputFolder) : null;
     return {
       outputFolder: folder,
       compoundKeywords: parsed.compoundKeywords === true,
+      upscaleEnabled: parsed.upscaleEnabled !== false,
     };
   } catch {
-    return { outputFolder: null, compoundKeywords: false };
+    return { outputFolder: null, compoundKeywords: false, upscaleEnabled: true };
   }
 }
 
 export function updateLocalSettings(patch: {
   outputFolder?: unknown;
   compoundKeywords?: unknown;
+  upscaleEnabled?: unknown;
 }): LocalSettings {
   const current = readLocalSettings();
   let outputFolder = current.outputFolder;
@@ -56,7 +61,9 @@ export function updateLocalSettings(patch: {
     typeof patch.compoundKeywords === "boolean"
       ? patch.compoundKeywords
       : current.compoundKeywords;
-  const next: LocalSettings = { outputFolder, compoundKeywords };
+  const upscaleEnabled =
+    typeof patch.upscaleEnabled === "boolean" ? patch.upscaleEnabled : current.upscaleEnabled;
+  const next: LocalSettings = { outputFolder, compoundKeywords, upscaleEnabled };
   fs.mkdirSync(dataDir(), { recursive: true });
   fs.writeFileSync(settingsPath(), JSON.stringify(next));
   return next;
@@ -74,9 +81,30 @@ export function agencyExportName(input: { index: number; title: string }): strin
   return `${String(input.index + 1).padStart(3, "0")}-${safe}.jpg`;
 }
 
+function csvCell(value: string): string {
+  if (/[",\n\r]/.test(value)) return `"${value.replace(/"/g, '""')}"`;
+  return value;
+}
+
+/** Writes Filename,Title,Description,Keywords beside the exported JPEGs. */
+export function writeKeywordCsv(
+  folder: string,
+  rows: { filename: string; title: string; description: string; keywords: string[] }[],
+): string {
+  const root = path.resolve(folder);
+  const lines = ["Filename,Title,Description,Keywords"];
+  for (const row of rows) {
+    lines.push(
+      [csvCell(row.filename), csvCell(row.title), csvCell(row.description), csvCell(row.keywords.join(", "))].join(","),
+    );
+  }
+  const dest = path.join(root, "genesis-keywords.csv");
+  fs.writeFileSync(dest, `${lines.join("\n")}\n`, "utf8");
+  return dest;
+}
+
 /** Copies the finished agency JPEG into the remembered folder. */
-export function publishAgencyJpeg(sourcePath: string, filename: string): string {
-  const folder = readLocalSettings().outputFolder;
+export function publishAgencyJpeg(sourcePath: string, filename: string, folder = readLocalSettings().outputFolder): string {
   if (!folder) {
     throw new Error(
       "The folder for the JPEGs is missing. The small JPEG is not the agency file.",

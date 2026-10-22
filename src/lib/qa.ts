@@ -1,10 +1,10 @@
 import sharp from "sharp";
-import { creativeReviewLines, parseCreative, type CreativeControls } from "./creative";
+import { parseCreative, type CreativeControls, type VisualStyle } from "./creative";
 import type { Brief, CullDefect } from "./types";
 import { chatTextFailover, extractJson, isOpenRouterCreditError } from "./openrouter";
 import { cullChainFor } from "./models";
 import { CLEAR_KEEP_REASON, isParserMiss } from "./cull-reason";
-import { cullChecklistPrompt, cullModuleById, type CullModule } from "./cull-checklist";
+import { cullModuleById, type CullModule } from "./cull-checklist";
 
 export type ReviewResult = {
   verdict: "keep" | "reject";
@@ -13,6 +13,111 @@ export type ReviewResult = {
 };
 
 const KEPT: ReviewResult = { verdict: "keep", reason: CLEAR_KEEP_REASON, defects: [] };
+
+const DANGLING_WORDS = new Set([
+  "a",
+  "an",
+  "the",
+  "is",
+  "are",
+  "was",
+  "holds",
+  "with",
+  "of",
+  "in",
+  "to",
+  "for",
+  "on",
+  "at",
+  "by",
+  "from",
+  "and",
+  "or",
+  "that",
+  "which",
+]);
+
+const STYLE_ILLUSTRATION = "The image is a realistic photograph instead of the requested illustration.";
+const STYLE_RENDER = "The image is a real-world photograph instead of the requested 3D render.";
+const STYLE_PHOTO = "The image is an illustration instead of the requested realistic photograph.";
+const PEOPLE_NONE = "Visible person or hand in a No People batch.";
+const CUT_VERDICT = "The quality check was cut off before a verdict, so this image was not kept.";
+
+export type ReviewContext = {
+  style?: VisualStyle | string;
+  scene?: string;
+};
+
+/** A reason that stops on a function word is not a finished sentence. */
+export function isDanglingReason(raw: string): boolean {
+  const core = raw.replace(/[.!?]+$/g, "").trim();
+  if (!core) return false;
+  const last = core.split(/\s+/).pop()?.toLowerCase().replace(/[^a-z]/g, "") ?? "";
+  return DANGLING_WORDS.has(last);
+}
+
+export function completeDefectSentence(defect: string, style?: string): string {
+  const id = defect.trim().toLowerCase();
+  if (id === "style_mismatch" || id === "style" || id === "medium") {
+    if (style === "illustration") return STYLE_ILLUSTRATION;
+    if (style === "render3d") return STYLE_RENDER;
+    if (style === "photo") return STYLE_PHOTO;
+    return "The image does not match the requested visual style.";
+  }
+  if (id === "people" || id === "person") return PEOPLE_NONE;
+  if (id === "floating" || id === "gravity" || id === "sospesi") {
+    return "An object is floating and nothing underneath supports its weight.";
+  }
+  if (id === "anatomy" || id === "hands") {
+    return "The hands, face, or limbs show an obvious anatomical defect.";
+  }
+  if (id === "integrity" || id === "text" || id === "testi") {
+    return "Objects melt together or the image contains unreadable text.";
+  }
+  return "The image shows a visible defect and does not pass inspection.";
+}
+
+/** JSON that never finished a keep or verdict field. */
+export function verdictWasCut(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed.includes("{")) return false;
+  if (/"keep"\s*:\s*(true|false)\b/i.test(trimmed)) return false;
+  if (/"verdict"\s*:\s*"[^"]+"/i.test(trimmed)) return false;
+  if (/"verdetto"\s*:\s*"[^"]+"/i.test(trimmed)) return false;
+  return true;
+}
+
+export function holisticInspectorPrompt(creative: CreativeControls, scene?: string): string {
+  const styleLine =
+    creative.visualStyle === "illustration"
+      ? `Requested style is illustration (Illustration / Vector). The image MUST be a 2D illustration, vector, or stylized graphic artwork. If the image is a realistic or live-action photograph, MUST REJECT with "${STYLE_ILLUSTRATION}"`
+      : creative.visualStyle === "render3d"
+        ? `Requested style is render3d (3D Render). If the image is a flat real-world live-action photograph, MUST REJECT with "${STYLE_RENDER}"`
+        : `Requested style is photo (Realistic Photo). If the image is a 2D cartoon or vector illustration, MUST REJECT with "${STYLE_PHOTO}"`;
+  const peopleLine =
+    creative.people === "none"
+      ? `People is none (No People). If ANY human, face, body part, bare hand, or gloved hand appears anywhere in the image, MUST REJECT with "${PEOPLE_NONE}"`
+      : "People may appear. Normal gloves or mittens with a coherent hand shape are not a defect.";
+  const intended = (scene ?? "").replace(/\s+/g, " ").trim().slice(0, 700);
+  return `You are a senior Adobe Stock and Shutterstock inspector. Look at the entire image at a glance. Return JSON only, keys in this order: {"keep": false, "defect": "style_mismatch", "reason": "One complete English sentence (10-22 words) explaining the exact visible defect."}
+keep is true only when every rule below passes. defect is one of: none, anatomy, floating, integrity, style_mismatch, people, other.
+reason is one complete English sentence of 10 to 22 words. Never stop mid-sentence.
+
+1. Whole-image visual and physical plausibility. Reject an obvious AI hallucination or defect visible at normal viewing size.
+Human anatomy: mutated hands, extra or missing or fused or broken fingers, warped faces, extra limbs, impossible joints. Normal gloves or mittens with a coherent hand shape are NOT a defect when people are allowed.
+Gravity and physical support: any solid object (cookie, cup, plate, tool, fruit, prop) floating in mid-air with nothing physically supporting its weight from underneath must be rejected. A brush, spoon, stick, or utensil touching an object only from above or the side does NOT support its weight. If there is no hand gripping it and no plate, table, or surface underneath it, even in front of a beard or clothing, it is floating and MUST be rejected.
+Object integrity and text: objects melting or fusing into each other, tools or instruments with broken geometry, or unreadable gibberish pseudo-text or watermarks.
+
+2. Mandatory medium match (Visual Style).
+${styleLine}
+
+3. Mandatory people rule (People).
+${peopleLine}
+
+4. Respect quirky, creative, and ironic concepts.
+Intended scene: ${intended || "the requested commercial concept"}.
+Unconventional, humorous, ironic, or paradoxical concepts requested by the prompt (e.g. Santa on a motorcycle, Santa on a tropical beach, stressed/burned-out character, Santa having a drink or smoking, unexpected job/setting mashups) are 100% intentional commercial/conceptual stock ideas. NEVER reject an image because its scenario is quirky or out of season — only judge visual/physical execution, medium match, and the people rule.`;
+}
 
 const UNSURE =
   /\b(forse|probabilmente|non sono sicur[oa]|non è chiaro|non e chiaro|incerto|incerta|potrebbe|maybe|unsure|not sure|unclear|possibly|hard to tell)\b/i;
@@ -197,15 +302,30 @@ function decide(
   verdict: "keep" | "reject" | null,
   reason: string,
   fullText: string,
+  options?: { defect?: string; style?: string; schemaKeep?: boolean },
 ): { verdict: "keep" | "reject"; reason: string } | null {
   if (verdict === "keep") {
     return { verdict: "keep", reason: CLEAR_KEEP_REASON };
   }
   if (verdict !== "reject") return null;
-  if (UNSURE.test(reason)) return { verdict: "keep", reason: CLEAR_KEEP_REASON };
+  if (isParserMiss(reason) && !options?.schemaKeep) return null;
+  if (UNSURE.test(reason) && !isDanglingReason(reason)) return { verdict: "keep", reason: CLEAR_KEEP_REASON };
   const customer = plainCustomerReason(reason) ?? englishDefect(reason) ?? englishDefect(fullText);
-  if (!customer || isParserMiss(customer)) return null;
-  return { verdict: "reject", reason: customer };
+  if (customer && !isDanglingReason(customer) && !isParserMiss(customer)) {
+    return { verdict: "reject", reason: customer };
+  }
+  if (options?.schemaKeep || options?.defect || isDanglingReason(reason) || isDanglingReason(customer ?? "")) {
+    return { verdict: "reject", reason: completeDefectSentence(options?.defect ?? "", options?.style) };
+  }
+  return null;
+}
+
+function booleanKeep(record: Record<string, unknown> | null): "keep" | "reject" | null {
+  if (!record || !Object.prototype.hasOwnProperty.call(record, "keep")) return null;
+  const value = record.keep;
+  if (value === true || value === "true") return "keep";
+  if (value === false || value === "false") return "reject";
+  return null;
 }
 
 /**
@@ -213,7 +333,7 @@ function decide(
  * and no reject with a plain English reason. Parser text is never returned.
  * Doubt is a keep, not a reject.
  */
-export function interpretReview(text: string): ReviewResult | null {
+export function interpretReview(text: string, context?: ReviewContext): ReviewResult | null {
   const source = text.replace(/[“”]/g, '"').replace(/[‘’]/g, "'").trim();
   if (!source) return null;
 
@@ -230,7 +350,9 @@ export function interpretReview(text: string): ReviewResult | null {
   const fromPair = pairs.verdict || pairs.verdetto || pairs.esito || pairs.decision || pairs.result || pairs.risultato;
   const fromLoose = fromPair ? leadingVerdict(fromPair) : null;
   const fromWhole = leadingVerdict(source);
-  const verdict = fromField?.verdict ?? fromLoose?.verdict ?? fromWhole?.verdict ?? null;
+  const fromKeep = booleanKeep(record);
+  const verdict = fromKeep ?? fromField?.verdict ?? fromLoose?.verdict ?? fromWhole?.verdict ?? null;
+  const defect = record && typeof record.defect === "string" ? record.defect.trim() : "";
 
   const reasonFromRecord = record ? stringField(record, REASON_KEYS) : "";
   const reasonFromPairs =
@@ -243,7 +365,11 @@ export function interpretReview(text: string): ReviewResult | null {
     fromWhole?.rest ||
     "";
 
-  const decided = decide(verdict, reason, source);
+  const decided = decide(verdict, reason, source, {
+    defect,
+    style: context?.style,
+    schemaKeep: fromKeep != null,
+  });
   if (!decided) return null;
   if (decided.verdict !== "reject") return { ...decided, defects: [] };
   const listed = defectsFromRecord(record, decided.reason);
@@ -251,19 +377,22 @@ export function interpretReview(text: string): ReviewResult | null {
   return { ...decided, defects: listed.length > 0 ? listed : inferred ? [inferred] : [] };
 }
 
-/** One model reply. Unreadable text and doubt stay a keep. */
-export function settleReview(text: string): ReviewResult {
-  const parsed = interpretReview(text);
-  if (!parsed || parsed.verdict !== "reject") {
-    return parsed?.verdict === "keep" ? { ...parsed, defects: [] } : KEPT;
+/** One model reply. A truncated rejection is never turned into a keep. */
+export function settleReview(text: string, context?: ReviewContext): ReviewResult {
+  const parsed = interpretReview(text, context);
+  if (parsed?.verdict === "reject") return parsed;
+  if (parsed?.verdict === "keep") return { ...parsed, defects: [] };
+  if (verdictWasCut(text)) {
+    return { verdict: "reject", reason: CUT_VERDICT, defects: [] };
   }
-  return parsed;
+  return KEPT;
 }
 
 export async function reviewImage(
   jpeg: Buffer,
   brief: Brief,
   creativeInput?: Parameters<typeof parseCreative>[0],
+  scene?: string,
 ): Promise<ReviewResult> {
   const preview = await sharp(jpeg, { failOn: "none" })
     .resize({ width: 1400, height: 1400, fit: "inside", withoutEnlargement: false })
@@ -271,37 +400,48 @@ export async function reviewImage(
     .toBuffer();
   const creative: CreativeControls = parseCreative(creativeInput);
   const models = cullChainFor(creative.people);
+  const context: ReviewContext = { style: creative.visualStyle, scene };
   const user = [
     `Requested theme: ${brief.themeEn || brief.themeIt}.`,
-    "Reject the image when it does not depict or relate to that theme.",
-    "Reject absurd or out-of-place objects. This is commercial microstock, not surreal art.",
-    "Reject a head or face cut off by the frame in a full or medium shot. A deliberate close-up of hands at work may stay.",
-    ...creativeReviewLines(creative),
-    `Border required on all sides: ${brief.frames ? "yes" : "no"}.`,
-    `Empty central copyspace required: ${brief.centralCopyspace ? "yes" : "no"}.`,
-    `Text allowed: ${brief.noText ? "no" : "yes"}.`,
-    "Review the attached image. One look, at this size. If you are not sure, keep it.",
-    "Write the reason in clear English.",
-  ].join(" ");
+    scene ? `Intended scene: ${scene}` : "",
+    "Judge only visual and physical execution, the medium match, and the people rule.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const content = [
+    { type: "text" as const, text: user },
+    {
+      type: "image_url" as const,
+      image_url: { url: `data:image/jpeg;base64,${preview.toString("base64")}`, detail: "high" as const },
+    },
+  ];
 
+  let lastCut = "";
   try {
-    const text = await chatTextFailover({
-      models,
-      system: cullChecklistPrompt(),
-      temperature: 0,
-      maxTokens: 420,
-      timeoutMs: 45_000,
-      user: [
-        { type: "text", text: user },
-        {
-          type: "image_url",
-          image_url: { url: `data:image/jpeg;base64,${preview.toString("base64")}`, detail: "high" },
-        },
-      ],
-    });
-    return settleReview(text);
+    for (const model of models) {
+      try {
+        const text = await chatTextFailover({
+          models: [model],
+          system: holisticInspectorPrompt(creative, scene),
+          temperature: 0,
+          maxTokens: 1000,
+          reasoning: { effort: "low", exclude: true },
+          timeoutMs: 45_000,
+          user: content,
+        });
+        if (verdictWasCut(text)) {
+          lastCut = text;
+          continue;
+        }
+        return settleReview(text, context);
+      } catch (error) {
+        if (isOpenRouterCreditError(error)) throw error;
+      }
+    }
   } catch (error) {
     if (isOpenRouterCreditError(error)) throw error;
     return KEPT;
   }
+  if (lastCut) return settleReview(lastCut, context);
+  return KEPT;
 }

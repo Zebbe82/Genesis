@@ -11,6 +11,7 @@ export async function POST(request: Request) {
   const body = (await request.json().catch(() => null)) as {
     outputFolder?: unknown;
     compoundKeywords?: unknown;
+    upscaleEnabled?: unknown;
   } | null;
   if (!body) return Response.json({ error: "Richiesta vuota." }, { status: 400 });
   try {

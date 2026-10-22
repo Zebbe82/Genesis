@@ -2,8 +2,12 @@ import { apportion } from "./apportion";
 import { constraintSentences } from "./brief";
 import { conceptFromKey, conceptKey, conceptOf, conceptsConflict, type Concept } from "./concepts";
 import {
+  ILLUSTRATION_LOCK,
+  RENDER3D_LOCK,
   creativeCamera,
   creativeStyle,
+  graphicComposition,
+  paletteLine,
   peopleClause,
   peopleSafeScene,
   styleLead,
@@ -22,8 +26,6 @@ export type Axes = {
 };
 
 const PHOTO_LEAD = "Photorealistic commercial microstock photograph of one coherent scene.";
-const ILLUSTRATION_LEAD =
-  "Original microstock illustration, not a photograph, of one coherent scene.";
 
 const DEFAULT_FRAMINGS = [
   "wide environmental framing",
@@ -186,24 +188,37 @@ export function buildPlan(options: {
     const scene = creative ? peopleSafeScene(rawScene, creative.people, theme) : rawScene;
     const framing = creative ? creativeCamera(creative, index).framing : pick(DEFAULT_FRAMINGS, index);
     const light = creative ? creativeCamera(creative, index).light : pick(DEFAULT_LIGHTS, index);
-    const lead = creative
-      ? styleLead(creative.visualStyle)
-      : style === "illustration"
-        ? ILLUSTRATION_LEAD
-        : style === "render3d"
-          ? styleLead("render3d")
-          : PHOTO_LEAD;
+    const lead = creative ? styleLead(creative.visualStyle) : style === "photo" ? PHOTO_LEAD : styleLead(style);
     const body = scene.toLowerCase().includes(theme.toLowerCase())
       ? scene
       : `${scene}. This is a coherent ${theme} scene`;
     const constraints = constraintSentences(brief, choice.crop, choice.requested);
     const direction = brief.notes.map((note) => note.trim()).filter(Boolean).join(" ");
     const directionLine = direction ? ` Direction: ${direction}.` : "";
-    const variable = options.directText
-      ? `${options.directText.trim().replace(/[.]+$/g, "")}. ${lead} Camera: ${framing}. Light: ${light}. ${constraints}${directionLine}${creative ? ` ${peopleClause(creative.people)} ${copyClause(creative.copySpace)}` : ""}`.replace(/\s+/g, " ").trim()
-      : creative
-        ? `${lead} ${body}. Camera: ${framing}. Light: ${light}. ${constraints}${directionLine} ${peopleClause(creative.people)} ${copyClause(creative.copySpace)}`.replace(/\s+/g, " ").trim()
-        : `${lead} ${body}. ${framing}, ${light}. Keep people fully inside the frame unless this is a deliberate close-up of the work.`;
+    const illustrated = creative
+      ? creative.visualStyle === "illustration" || creative.visualStyle === "render3d"
+      : style === "illustration" || style === "render3d";
+    const lock = (creative?.visualStyle ?? style) === "render3d" ? RENDER3D_LOCK : ILLUSTRATION_LOCK;
+    const peopleLine = creative ? `${peopleClause(creative.people)} ${copyClause(creative.copySpace)}` : "";
+    const variable = illustrated
+      ? [
+          options.directText ? `${options.directText.trim().replace(/[.]+$/g, "")}.` : "",
+          lock,
+          options.directText ? "" : `${body}.`,
+          `Composition: ${creative ? graphicComposition(creative, index) : framing}.`,
+          paletteLine(creative?.visualStyle ?? style, creative?.lighting ?? "auto"),
+          `${constraints}${directionLine}`,
+          peopleLine,
+          lock,
+        ]
+          .join(" ")
+          .replace(/\s+/g, " ")
+          .trim()
+      : options.directText
+        ? `${options.directText.trim().replace(/[.]+$/g, "")}. ${lead} Camera: ${framing}. Light: ${light}. ${constraints}${directionLine} ${peopleLine}`.replace(/\s+/g, " ").trim()
+        : creative
+          ? `${lead} ${body}. Camera: ${framing}. Light: ${light}. ${constraints}${directionLine} ${peopleLine}`.replace(/\s+/g, " ").trim()
+          : `${lead} ${body}. ${framing}, ${light}. Keep people fully inside the frame unless this is a deliberate close-up of the work.`;
     plan.push({
       index,
       style,

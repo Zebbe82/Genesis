@@ -12,7 +12,20 @@ function keywordedImage(image: JobImage): boolean {
   return Boolean(image.title) && (image.keywords?.length ?? 0) > 0;
 }
 
-export function batchProgress(job: JobView, folder: string | null): { percent: number; stages: StageLine[] } {
+export function batchStepTitle(job: JobView): string {
+  const keywording = job.pipelineStage === "keyword" || job.keywordStatus === "running";
+  const exporting = job.pipelineStage === "export" || Boolean(job.upscale);
+  if (keywording && job.keywordStatus !== "done") return "Step 2/3: Bulk Keywording (10x)";
+  if (exporting && job.status !== "done") {
+    return job.upscaleEnabled === false ? "Step 3/3: Exporting JPEGs" : "Step 3/3: Bulk 4x Upscaling";
+  }
+  if (job.status === "stopped") return "Batch stopped by user";
+  if (job.status === "running") return "Step 1/3: Generating & Culling";
+  if (job.status === "done") return "Batch complete";
+  return "Step 1/3: Generating & Culling";
+}
+
+export function batchProgress(job: JobView, folder: string | null): { percent: number; stepTitle: string; stages: StageLine[] } {
   const target = Math.max(1, job.targetCount);
   const keptImages = job.images.filter((image) => image.verdict === "keep");
   const rejected = job.images.filter((image) => image.verdict === "reject").length;
@@ -77,12 +90,14 @@ export function batchProgress(job: JobView, folder: string | null): { percent: n
     ),
   );
 
+  const upscaleTitle = job.upscaleEnabled === false ? "Export JPEGs" : "4x GPU Upscaling";
   return {
     percent,
+    stepTitle: batchStepTitle(job),
     stages: [
       { title: "Generation & QA Culling", detail: generationDetail, state: generating ? "run" : stopped ? "wait" : "done" },
       { title: "PhotoKeyworder Metadata", detail: keywordDetail, state: keywordState },
-      { title: "4x GPU Upscaling", detail: upscaleDetail, state: upscaleState },
+      { title: upscaleTitle, detail: upscaleDetail, state: upscaleState },
       { title: "Saved to Folder", detail: `${saved} / ${saveDenom} saved to ${place}`, state: saveState },
     ],
   };
@@ -96,6 +111,7 @@ export function imageStep(image: JobImage, job: JobView): string | null {
     return "Waiting for keywords";
   }
   if (!image.agencyReady) {
+    if (job.upscaleEnabled === false) return "Exporting JPEG...";
     const first = kept.find((item) => keywordedImage(item) && !item.agencyReady);
     if (job.upscale && first?.id === image.id) {
       return job.upscale.done === 0 ? "Preparing 4x upscaler..." : "Upscaling 4x on GPU...";

@@ -121,19 +121,21 @@ export function parseCreative(input: {
   };
 }
 
+export const ILLUSTRATION_LOCK =
+  "2D flat vector digital illustration, stylized graphic artwork — strictly illustrated artwork only, NOT a photograph, NO photorealistic skin or camera lens.";
+
+export const RENDER3D_LOCK =
+  "3D stylized studio render, modeled 3D geometry, soft subsurface clay/studio shading — 3D render only, NOT a real-world photograph.";
+
 export function styleLead(style: VisualStyle): string {
-  if (style === "illustration") {
-    return "Clean commercial microstock illustration, not a photograph, of one coherent scene.";
-  }
-  if (style === "render3d") {
-    return "Polished commercial 3D studio render, not a photograph, of one coherent scene.";
-  }
+  if (style === "illustration") return ILLUSTRATION_LOCK;
+  if (style === "render3d") return RENDER3D_LOCK;
   return "Photorealistic commercial microstock photograph of one coherent scene.";
 }
 
 export function peopleClause(people: People): string {
   if (people === "none") {
-    return "No people, no faces, no hands, and no body parts. Objects and spaces only.";
+    return "No people, no hands, no gloved hands, no human limbs. No faces and no body parts. Objects and spaces only.";
   }
   if (people === "with") {
     return "Include people in the scene. Keep every person fully inside the frame unless this is a deliberate close-up of the work.";
@@ -150,7 +152,7 @@ export function copyClause(copySpace: CopySpace): string {
 export function peopleSafeScene(scene: string, people: People, theme: string): string {
   if (people !== "none") return scene;
   if (
-    /\b(child|children|person|people|man|woman|men|women|family|families|couple|hand|hands|face|faces|boy|girl|baby|babies|crowd|carolers)\b/i.test(
+    /\b(child|children|person|people|man|woman|men|women|family|families|couple|hand|hands|glove|gloves|gloved|limb|limbs|face|faces|boy|girl|baby|babies|crowd|carolers|santa|biker|rider|surfer|mechanic|rockstar|bartender|smoker|character)\b/i.test(
       scene,
     )
   ) {
@@ -170,13 +172,66 @@ export function creativeStyle(controls: CreativeControls): Style {
   return controls.visualStyle;
 }
 
+const GRAPHIC_FRAMES = [
+  "wide graphic composition",
+  "medium graphic composition",
+  "tight detail composition",
+  "top-down composition",
+  "low viewpoint composition",
+  "off-center composition",
+] as const;
+
+const GRAPHIC_FRAME: Record<Exclude<Framing, "auto">, string> = {
+  closeup: "tight composition on the subject",
+  medium: "medium composition",
+  wide: "wide composition",
+  flatlay: "top-down composition",
+};
+
+/** Composition words for illustration and 3D. No camera, lens, or shot language. */
+export function graphicComposition(controls: CreativeControls, index: number): string {
+  if (controls.framing === "auto") return GRAPHIC_FRAMES[index % GRAPHIC_FRAMES.length] ?? GRAPHIC_FRAMES[0];
+  return GRAPHIC_FRAME[controls.framing];
+}
+
+export function paletteLine(style: VisualStyle, lighting: Lighting): string {
+  if (style === "render3d") {
+    const tint =
+      lighting === "golden"
+        ? "warm golden color palette, "
+        : lighting === "neon"
+          ? "night neon color accents, "
+          : lighting === "dramatic"
+            ? "high-contrast clay shading, "
+            : lighting === "soft"
+              ? "soft even color, "
+              : lighting === "studio"
+                ? "clean studio color, "
+                : "";
+    return `Palette & shading: ${tint}soft subsurface clay and studio shading, modeled 3D geometry.`;
+  }
+  const tint =
+    lighting === "golden"
+      ? "warm golden flat colors, "
+      : lighting === "neon"
+        ? "flat neon color blocks, "
+        : lighting === "dramatic"
+          ? "bold high-contrast flat colors, "
+          : lighting === "soft"
+            ? "soft flat color, "
+            : lighting === "studio"
+              ? "clean commercial flat color, "
+              : "";
+  return `Palette & shading: ${tint}flat vector colors, crisp graphic outlines, 2D editorial illustration.`;
+}
+
 /** Instructions appended to the scene planner and the vision review. */
 export function creativeRules(controls: CreativeControls): string[] {
   const rules = [
     controls.visualStyle === "illustration"
-      ? "The picture is a clean commercial illustration, not a photograph."
+      ? "Every scene is a 2D flat vector digital illustration, stylized graphic artwork. Do not mention a camera, a lens, a photograph, or photographic light."
       : controls.visualStyle === "render3d"
-        ? "The picture is a polished 3D studio render, not a photograph."
+        ? "Every scene is a 3D stylized studio render with modeled geometry. Do not mention a camera, a lens, or a real-world photograph."
         : "The picture is a photorealistic commercial photograph.",
     controls.lighting === "auto" ? "" : `Lighting is ${LIGHT_CLAUSE[controls.lighting]}.`,
     controls.framing === "auto" ? "" : `Framing is ${FRAME_CLAUSE[controls.framing]}.`,

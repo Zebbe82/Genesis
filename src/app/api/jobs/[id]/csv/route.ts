@@ -1,5 +1,6 @@
 import { getJobRow, listImages } from "@/lib/db";
 import { DOWNLOAD_NEEDS_KEYWORDS, keptAreKeyworded } from "@/lib/delivery";
+import { agencyExportName } from "@/lib/settings";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,7 +24,7 @@ export async function GET(
   const kept = images.filter((image) => image.verdict === "keep");
   const lines = ["Filename,Title,Description,Keywords"];
   kept.forEach((image, index) => {
-    const filename = `${String(index + 1).padStart(3, "0")}-${image.style}-${image.requestedRatio.replace(":", "x")}.jpg`;
+    const filename = agencyExportName({ index, title: image.title || "image" });
     lines.push(
       [
         cell(filename),

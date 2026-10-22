@@ -112,7 +112,7 @@ export async function chatText(options: {
   temperature?: number;
   timeoutMs?: number;
   maxTokens?: number;
-  reasoning?: { enabled?: boolean; effort?: string };
+  reasoning?: { enabled?: boolean; effort?: string; exclude?: boolean };
 }): Promise<string> {
   const body: Record<string, unknown> = {
     model: options.model ?? CHAT_MODEL,
