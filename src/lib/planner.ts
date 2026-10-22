@@ -2,10 +2,12 @@ import { apportion } from "./apportion";
 import { constraintSentences } from "./brief";
 import { conceptFromKey, conceptKey, conceptOf, conceptsConflict, type Concept } from "./concepts";
 import {
+  FRESH_FOOD_LINE,
   ILLUSTRATION_LOCK,
   RENDER3D_LOCK,
   creativeCamera,
   creativeStyle,
+  foodMustStayFresh,
   graphicComposition,
   paletteLine,
   peopleClause,
@@ -15,7 +17,8 @@ import {
   type CreativeControls,
 } from "./creative";
 import { getModel, previewRatio } from "./models";
-import { assembleThemeScenes, scenesForTheme } from "./theme-scenes";
+import { assembleThemeScenes, enforceSubject, scenesForTheme } from "./theme-scenes";
+import { coreSubject } from "./themes";
 import type { Brief, PlannedPrompt, Style } from "./types";
 
 export type Axes = {
@@ -141,12 +144,20 @@ export function buildPlan(options: {
   const brief = options.brief;
   const variety = clampVariety(options.variety ?? 1);
   const theme = brief.themeEn.trim() || brief.themeIt.trim() || "the subject";
-  const scenes = assembleThemeScenes({
-    themeEn: theme,
-    drafts: options.scenes ?? [],
-    count: options.safetyCap,
-    variety,
-  });
+  const lock = coreSubject(brief);
+  const bankTheme = lock || theme;
+  const provided = (options.scenes ?? []).map((scene) => (lock ? enforceSubject(scene.trim(), lock) : scene.trim())).filter(Boolean);
+  const needed = options.safetyCap;
+  const scenes =
+    !options.directText && provided.length >= needed && needed > 0
+      ? provided.slice(0, needed)
+      : assembleThemeScenes({
+          themeEn: bankTheme,
+          drafts: provided,
+          count: needed,
+          variety,
+          subjectLock: lock || undefined,
+        });
 
   const [photoCount] = apportion(
     [brief.photoCount, brief.illustrationCount],
@@ -185,40 +196,47 @@ export function buildPlan(options: {
     const rawScene = options.directText
       ? options.directText
       : ((variety <= 0 ? scenes[0] : scenes[offset]) ?? `A scene about ${theme}`);
-    const scene = creative ? peopleSafeScene(rawScene, creative.people, theme) : rawScene;
-    const framing = creative ? creativeCamera(creative, index).framing : pick(DEFAULT_FRAMINGS, index);
-    const light = creative ? creativeCamera(creative, index).light : pick(DEFAULT_LIGHTS, index);
+    const scene = creative ? peopleSafeScene(rawScene, creative.people, bankTheme) : rawScene;
+    const subjectBlob = `${bankTheme} ${brief.notes.join(" ")} ${options.directText ?? ""} ${scene}`;
+    const shot = creative ? creativeCamera(creative, index, subjectBlob) : null;
+    const framing = shot ? shot.framing : pick(DEFAULT_FRAMINGS, index);
+    const light = shot ? shot.light : pick(DEFAULT_LIGHTS, index);
     const lead = creative ? styleLead(creative.visualStyle) : style === "photo" ? PHOTO_LEAD : styleLead(style);
-    const body = scene.toLowerCase().includes(theme.toLowerCase())
+    const body = scene.toLowerCase().includes(bankTheme.toLowerCase())
       ? scene
-      : `${scene}. This is a coherent ${theme} scene`;
+      : `${scene}. This is a coherent ${bankTheme} scene`;
     const constraints = constraintSentences(brief, choice.crop, choice.requested);
     const direction = brief.notes.map((note) => note.trim()).filter(Boolean).join(" ");
-    const directionLine = direction ? ` Direction: ${direction}.` : "";
+    const directionLine =
+      direction && direction.toLowerCase() !== bankTheme.toLowerCase() && !body.toLowerCase().includes(direction.toLowerCase())
+        ? ` Direction: ${direction}.`
+        : "";
+    const fresh = foodMustStayFresh(subjectBlob) ? ` ${FRESH_FOOD_LINE}.` : "";
     const illustrated = creative
       ? creative.visualStyle === "illustration" || creative.visualStyle === "render3d"
       : style === "illustration" || style === "render3d";
-    const lock = (creative?.visualStyle ?? style) === "render3d" ? RENDER3D_LOCK : ILLUSTRATION_LOCK;
+    const styleLock = (creative?.visualStyle ?? style) === "render3d" ? RENDER3D_LOCK : ILLUSTRATION_LOCK;
     const peopleLine = creative ? `${peopleClause(creative.people)} ${copyClause(creative.copySpace)}` : "";
     const variable = illustrated
       ? [
           options.directText ? `${options.directText.trim().replace(/[.]+$/g, "")}.` : "",
-          lock,
+          styleLock,
           options.directText ? "" : `${body}.`,
           `Composition: ${creative ? graphicComposition(creative, index) : framing}.`,
           paletteLine(creative?.visualStyle ?? style, creative?.lighting ?? "auto"),
           `${constraints}${directionLine}`,
           peopleLine,
-          lock,
+          fresh,
+          styleLock,
         ]
           .join(" ")
           .replace(/\s+/g, " ")
           .trim()
       : options.directText
-        ? `${options.directText.trim().replace(/[.]+$/g, "")}. ${lead} Camera: ${framing}. Light: ${light}. ${constraints}${directionLine} ${peopleLine}`.replace(/\s+/g, " ").trim()
+        ? `${options.directText.trim().replace(/[.]+$/g, "")}. ${lead} Camera: ${framing}. Light: ${light}. ${constraints}${directionLine} ${peopleLine}${fresh}`.replace(/\s+/g, " ").trim()
         : creative
-          ? `${lead} ${body}. Camera: ${framing}. Light: ${light}. ${constraints}${directionLine} ${peopleLine}`.replace(/\s+/g, " ").trim()
-          : `${lead} ${body}. ${framing}, ${light}. Keep people fully inside the frame unless this is a deliberate close-up of the work.`;
+          ? `${lead} ${body}. Camera: ${framing}. Light: ${light}. ${constraints}${directionLine} ${peopleLine}${fresh}`.replace(/\s+/g, " ").trim()
+          : `${lead} ${body}. ${framing}, ${light}. Keep people fully inside the frame unless this is a deliberate close-up of the work.${fresh}`;
     plan.push({
       index,
       style,
@@ -227,7 +245,7 @@ export function buildPlan(options: {
       crop: choice.crop,
       far: choice.far,
       prompt: options.directText || creative ? variable : `${variable} ${constraints}`,
-      conceptKey: conceptKey(conceptOf(body, [theme])),
+      conceptKey: conceptKey(conceptOf(body, [bankTheme])),
       variety,
       framing,
     });

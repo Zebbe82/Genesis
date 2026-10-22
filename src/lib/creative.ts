@@ -74,6 +74,39 @@ const LIGHT_CLAUSE: Record<Exclude<Lighting, "auto">, string> = {
   neon: "night lighting with neon",
 };
 
+/** Food stays commercially appetizing unless the user asked for decay. */
+export const FRESH_FOOD_LINE =
+  "fresh, healthy, appetizing food — never rotten, spoiled, moldy, or wilted";
+
+/** Dramatic food light. Chiaroscuro reads as decay to image models. */
+export const FOOD_DRAMATIC_LIGHT =
+  "dramatic studio rim lighting with rich contrast highlighting fresh, appetizing textures";
+
+const FOOD_WORD =
+  /\b(food|foods|drink|drinks|beverage|beverages|produce|culinary|cuisine|meal|meals|dish|dishes|chef|breakfast|lunch|dinner|snack|snacks|fruit|fruits|vegetable|vegetables|dessert|pastry|pastries|bread|pasta|sushi|pizza|salad|coffee|tea|wine|juice|appetizer|baking)\b/i;
+
+const SPOILED_WORD = /\b(spoil(?:ed|ing)?|rotten|moldy|mouldy|decay(?:ed|ing)?|wilted|rancid|putrid)\b/i;
+
+export function mentionsFood(text: string): boolean {
+  return FOOD_WORD.test(text);
+}
+
+/** True when the user asked for decay. The freshness sentence itself does not count. */
+export function requestsSpoiledFood(text: string): boolean {
+  const stripped = text.replace(/never rotten, spoiled, moldy, or wilted/gi, "");
+  return SPOILED_WORD.test(stripped);
+}
+
+export function foodMustStayFresh(text: string): boolean {
+  return mentionsFood(text) && !requestsSpoiledFood(text);
+}
+
+export function lightClauseFor(lighting: Lighting, subject = ""): string {
+  if (lighting === "auto") return "";
+  if (lighting === "dramatic" && mentionsFood(subject)) return FOOD_DRAMATIC_LIGHT;
+  return LIGHT_CLAUSE[lighting];
+}
+
 const FRAME_CLAUSE: Record<Exclude<Framing, "auto">, string> = {
   closeup: "close-up framing",
   medium: "medium shot",
@@ -161,9 +194,13 @@ export function peopleSafeScene(scene: string, people: People, theme: string): s
   return scene;
 }
 
-export function creativeCamera(controls: CreativeControls, index: number): { light: string; framing: string } {
+export function creativeCamera(
+  controls: CreativeControls,
+  index: number,
+  subject = "",
+): { light: string; framing: string } {
   return {
-    light: controls.lighting === "auto" ? AUTO_LIGHTS[index % AUTO_LIGHTS.length]! : LIGHT_CLAUSE[controls.lighting],
+    light: controls.lighting === "auto" ? AUTO_LIGHTS[index % AUTO_LIGHTS.length]! : lightClauseFor(controls.lighting, subject),
     framing: controls.framing === "auto" ? AUTO_FRAMES[index % AUTO_FRAMES.length]! : FRAME_CLAUSE[controls.framing],
   };
 }
@@ -226,17 +263,18 @@ export function paletteLine(style: VisualStyle, lighting: Lighting): string {
 }
 
 /** Instructions appended to the scene planner and the vision review. */
-export function creativeRules(controls: CreativeControls): string[] {
+export function creativeRules(controls: CreativeControls, subject = ""): string[] {
   const rules = [
     controls.visualStyle === "illustration"
       ? "Every scene is a 2D flat vector digital illustration, stylized graphic artwork. Do not mention a camera, a lens, a photograph, or photographic light."
       : controls.visualStyle === "render3d"
         ? "Every scene is a 3D stylized studio render with modeled geometry. Do not mention a camera, a lens, or a real-world photograph."
         : "The picture is a photorealistic commercial photograph.",
-    controls.lighting === "auto" ? "" : `Lighting is ${LIGHT_CLAUSE[controls.lighting]}.`,
+    controls.lighting === "auto" ? "" : `Lighting is ${lightClauseFor(controls.lighting, subject)}.`,
     controls.framing === "auto" ? "" : `Framing is ${FRAME_CLAUSE[controls.framing]}.`,
     peopleClause(controls.people),
     copyClause(controls.copySpace),
+    foodMustStayFresh(subject) ? `Every food, drink, produce, and culinary scene must show ${FRESH_FOOD_LINE}.` : "",
   ];
   return rules.filter(Boolean);
 }

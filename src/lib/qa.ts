@@ -1,8 +1,8 @@
 import sharp from "sharp";
-import { parseCreative, type CreativeControls, type VisualStyle } from "./creative";
+import { foodMustStayFresh, FRESH_FOOD_LINE, parseCreative, type CreativeControls, type VisualStyle } from "./creative";
 import type { Brief, CullDefect } from "./types";
 import { chatTextFailover, extractJson, isOpenRouterCreditError } from "./openrouter";
-import { cullChainFor } from "./models";
+import { CULL_MODEL_PREFERRED, cullChainFor, isNoPeople } from "./models";
 import { CLEAR_KEEP_REASON, isParserMiss } from "./cull-reason";
 import { cullModuleById, type CullModule } from "./cull-checklist";
 
@@ -42,6 +42,9 @@ const STYLE_RENDER = "The image is a real-world photograph instead of the reques
 const STYLE_PHOTO = "The image is an illustration instead of the requested realistic photograph.";
 const PEOPLE_NONE = "Visible person or hand in a No People batch.";
 const CUT_VERDICT = "The quality check was cut off before a verdict, so this image was not kept.";
+const ROTTEN_FOOD = "The food looks rotten, spoiled, moldy, or unappetizingly decayed.";
+const GEMINI_CONFIRM_MODEL = "google/gemini-3.8-flash";
+const HAND_OR_PERSON = /\b(hand|hands|person|people|human|finger|fingers|palm|body)\b/i;
 
 export type ReviewContext = {
   style?: VisualStyle | string;
@@ -96,17 +99,20 @@ export function holisticInspectorPrompt(creative: CreativeControls, scene?: stri
         : `Requested style is photo (Realistic Photo). If the image is a 2D cartoon or vector illustration, MUST REJECT with "${STYLE_PHOTO}"`;
   const peopleLine =
     creative.people === "none"
-      ? `People is none (No People). If ANY human, face, body part, bare hand, or gloved hand appears anywhere in the image, MUST REJECT with "${PEOPLE_NONE}"`
-      : "People may appear. Normal gloves or mittens with a coherent hand shape are not a defect.";
+      ? `People is none (No People). Animal paws, fur, fabric folds, shadows, leaves, food shapes, and cutlery handles or tines are NOT human hands or people. Only reject for people or anatomy when an unmistakable human body part or human hand is clearly visible. If an unmistakable human, face, body part, bare hand, or gloved hand is clearly visible, MUST REJECT with "${PEOPLE_NONE}"`
+      : "People may appear. Animal paws, fur, fabric folds, shadows, leaves, food shapes, and cutlery handles or tines are NOT human hands or people. Only reject for people or anatomy when an unmistakable human body part or human hand is clearly visible. Normal gloves or mittens with a coherent hand shape are not a defect.";
   const intended = (scene ?? "").replace(/\s+/g, " ").trim().slice(0, 700);
+  const foodLine = foodMustStayFresh(intended)
+    ? `5. Food freshness. Food, drinks, produce, and culinary scenes must look ${FRESH_FOOD_LINE}. If food looks rotten, moldy, spoiled, or unappetizingly decayed, MUST REJECT with "${ROTTEN_FOOD}"`
+    : "";
   return `You are a senior Adobe Stock and Shutterstock inspector. Look at the entire image at a glance. Return JSON only, keys in this order: {"keep": false, "defect": "style_mismatch", "reason": "One complete English sentence (10-22 words) explaining the exact visible defect."}
 keep is true only when every rule below passes. defect is one of: none, anatomy, floating, integrity, style_mismatch, people, other.
 reason is one complete English sentence of 10 to 22 words. Never stop mid-sentence.
 
 1. Whole-image visual and physical plausibility. Reject an obvious AI hallucination or defect visible at normal viewing size.
-Human anatomy: mutated hands, extra or missing or fused or broken fingers, warped faces, extra limbs, impossible joints. Normal gloves or mittens with a coherent hand shape are NOT a defect when people are allowed.
+Human anatomy: mutated hands, extra or missing or fused or broken fingers, warped faces, extra limbs, impossible joints. Animal paws, fur, fabric folds, shadows, leaves, food shapes, and cutlery handles or tines are NOT human hands or people. Only reject for people or anatomy when an unmistakable human body part or human hand is clearly visible. Normal gloves or mittens with a coherent hand shape are NOT a defect when people are allowed.
 Gravity and physical support: any solid object (cookie, cup, plate, tool, fruit, prop) floating in mid-air with nothing physically supporting its weight from underneath must be rejected. A brush, spoon, stick, or utensil touching an object only from above or the side does NOT support its weight. If there is no hand gripping it and no plate, table, or surface underneath it, even in front of a beard or clothing, it is floating and MUST be rejected.
-Object integrity and text: objects melting or fusing into each other, tools or instruments with broken geometry, or unreadable gibberish pseudo-text or watermarks.
+Object integrity and text: objects melting or fusing into each other, tools or instruments with broken geometry, or unreadable gibberish pseudo-text or watermarks. Inspect cutlery, utensils, tools, and vessels from end to end. MUST REJECT any object with duplicated or mirrored functional ends or a missing handle: a fork with prongs or tines on both ends (two toothed ends and no handle), a spoon with bowls on both ends, a knife with blades on both ends, a brush or pen with tips on both ends, or a cup or mug with malformed or merged double handles.
 
 2. Mandatory medium match (Visual Style).
 ${styleLine}
@@ -116,7 +122,48 @@ ${peopleLine}
 
 4. Respect quirky, creative, and ironic concepts.
 Intended scene: ${intended || "the requested commercial concept"}.
-Unconventional, humorous, ironic, or paradoxical concepts requested by the prompt (e.g. Santa on a motorcycle, Santa on a tropical beach, stressed/burned-out character, Santa having a drink or smoking, unexpected job/setting mashups) are 100% intentional commercial/conceptual stock ideas. NEVER reject an image because its scenario is quirky or out of season — only judge visual/physical execution, medium match, and the people rule.`;
+Unconventional, humorous, ironic, or paradoxical concepts requested by the prompt (e.g. Santa on a motorcycle, Santa on a tropical beach, stressed/burned-out character, Santa having a drink or smoking, unexpected job/setting mashups) are 100% intentional commercial/conceptual stock ideas. NEVER reject an image because its scenario is quirky or out of season — only judge visual/physical execution, medium match, and the people rule.
+${foodLine}`.replace(/\n{3,}/g, "\n").trim();
+}
+
+export type PeopleVerdict = {
+  keep: boolean;
+  defect?: string;
+  reason?: string;
+};
+
+/** No People rejects for a person or a hand need a second model before they count. */
+export function needsPeopleConfirmation(people: string | null | undefined, verdict: PeopleVerdict): boolean {
+  if (!isNoPeople(people) || verdict.keep) return false;
+  const defect = (verdict.defect ?? "").trim().toLowerCase();
+  const reason = verdict.reason ?? "";
+  if (defect === "people" || defect === "person") return true;
+  if (defect === "anatomy" || defect === "hands" || defect === "hand") return HAND_OR_PERSON.test(`${defect} ${reason}`);
+  return false;
+}
+
+/** Gemini keep:true overturns a Luna people or hand reject. Any other Gemini reply leaves the reject. */
+export function resolveNoPeopleConfirmation(primary: ReviewResult, gemini: ReviewResult | null): ReviewResult {
+  if (primary.verdict !== "reject") return primary;
+  if (gemini?.verdict === "keep") return { verdict: "keep", reason: CLEAR_KEEP_REASON, defects: [] };
+  return primary;
+}
+
+function rawPeopleVerdict(text: string): PeopleVerdict | null {
+  try {
+    const parsed = extractJson(text) as { keep?: unknown; defect?: unknown; reason?: unknown };
+    if (!parsed || typeof parsed !== "object") return null;
+    const keep = parsed.keep === true || parsed.keep === "true";
+    const rejected = parsed.keep === false || parsed.keep === "false";
+    if (!keep && !rejected) return null;
+    return {
+      keep,
+      defect: typeof parsed.defect === "string" ? parsed.defect : "",
+      reason: typeof parsed.reason === "string" ? parsed.reason : "",
+    };
+  } catch {
+    return null;
+  }
 }
 
 const UNSURE =
@@ -416,24 +463,46 @@ export async function reviewImage(
     },
   ];
 
+  const system = holisticInspectorPrompt(creative, scene);
+  const ask = (model: string) =>
+    chatTextFailover({
+      models: [model],
+      system,
+      temperature: 0,
+      maxTokens: 1000,
+      reasoning: { effort: "low", exclude: true },
+      timeoutMs: 45_000,
+      user: content,
+    });
+
   let lastCut = "";
   try {
     for (const model of models) {
       try {
-        const text = await chatTextFailover({
-          models: [model],
-          system: holisticInspectorPrompt(creative, scene),
-          temperature: 0,
-          maxTokens: 1000,
-          reasoning: { effort: "low", exclude: true },
-          timeoutMs: 45_000,
-          user: content,
-        });
+        const text = await ask(model);
         if (verdictWasCut(text)) {
           lastCut = text;
           continue;
         }
-        return settleReview(text, context);
+        const settled = settleReview(text, context);
+        const raw = rawPeopleVerdict(text);
+        if (
+          model === CULL_MODEL_PREFERRED &&
+          settled.verdict === "reject" &&
+          raw &&
+          needsPeopleConfirmation(creative.people, raw)
+        ) {
+          try {
+            const geminiText = await ask(GEMINI_CONFIRM_MODEL);
+            if (!verdictWasCut(geminiText)) {
+              return resolveNoPeopleConfirmation(settled, settleReview(geminiText, context));
+            }
+          } catch (error) {
+            if (isOpenRouterCreditError(error)) throw error;
+          }
+          return settled;
+        }
+        return settled;
       } catch (error) {
         if (isOpenRouterCreditError(error)) throw error;
       }

@@ -140,12 +140,12 @@ export function stockBrief(input: {
     (input.illustration || wantsIllustration(input.themeIt, input.customPrompt)
       ? "illustration"
       : "photo");
-  const direction =
-    input.themeIt === CUSTOM_THEME ? "" : input.customPrompt.trim();
+  const customText = input.customPrompt.trim();
+  const direction = customText;
   const nonPhoto = visualStyle === "illustration" || visualStyle === "render3d";
   return {
     themeIt: subject,
-    themeEn: input.themeIt === CUSTOM_THEME ? subject : known?.en || subject,
+    themeEn: input.themeIt === CUSTOM_THEME ? subject : customText || known?.en || subject,
     photoCount: nonPhoto ? 0 : input.targetCount,
     illustrationCount: nonPhoto ? input.targetCount : 0,
     ratios: [{ ratio: input.ratio, count: input.targetCount }],
@@ -154,4 +154,9 @@ export function stockBrief(input: {
     noText: true,
     notes: direction ? [direction] : [],
   };
+}
+
+/** Custom prompt that must stay the subject of every scene. Empty for a plain catalog theme. */
+export function coreSubject(brief: { notes: readonly string[] }): string {
+  return brief.notes.map((note) => note.trim()).filter(Boolean).join(" ").trim();
 }

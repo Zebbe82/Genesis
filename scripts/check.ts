@@ -48,7 +48,7 @@ import {
   photoKeyworderAuthFailure,
   shapeKeywords,
 } from "../src/lib/photokeyworder";
-import { holisticInspectorPrompt, interpretReview, settleReview } from "../src/lib/qa";
+import { holisticInspectorPrompt, interpretReview, needsPeopleConfirmation, resolveNoPeopleConfirmation, settleReview } from "../src/lib/qa";
 import { beginUpscale, currentUpscale, endUpscale } from "../src/lib/upscale-progress";
 import { generationBlocker, keywordBlocker } from "../src/lib/preflight";
 import { redactSecrets } from "../src/lib/redact";
@@ -72,7 +72,7 @@ import {
 } from "../src/lib/settings";
 import { simulateImage } from "../src/lib/simulate";
 import { parseCreative } from "../src/lib/creative";
-import { DIRECT_VARIETY, scenePlannerSystem } from "../src/lib/scene-plan";
+import { clearSceneMemory, DIRECT_VARIETY, rememberedScenes, rememberScenes, scenePlannerSystem, sceneTemperature } from "../src/lib/scene-plan";
 import { DESTINATION_REQUIRED } from "../src/lib/user-messages";
 import { CUSTOM_THEME, lottoSubject, stockBrief, themeChoices, wantsIllustration } from "../src/lib/themes";
 import { assembleThemeScenes, scenesForTheme, twistShare } from "../src/lib/theme-scenes";
@@ -506,8 +506,73 @@ const classicScenes = assembleThemeScenes({ themeEn: "Christmas", drafts: [], co
 assert.equal(classicScenes.some((scene) => /biker|tropical beach|laundromat|self-checkout/i.test(scene)), false);
 assert.equal(classicScenes.some((scene) => /Another Christmas frame/.test(scene)), false);
 const quirkyScenes = assembleThemeScenes({ themeEn: "Christmas", drafts: [], count: 20, variety: 1 });
-assert.equal(quirkyScenes.some((scene) => /biker|tropical beach|laundromat|sticky notes|self-checkout/i.test(scene)), true);
+assert.equal(/\bbiker\b|tropical beach|laundromat|sticky notes|self-checkout/i.test(quirkyScenes.join("\n")), false);
+assert.equal(quirkyScenes.some((scene) => /sunlit morning|rain-streaked|blue-hour|misty dawn|lamp-lit|gallery wall/i.test(scene)), true);
 assert.equal(quirkyScenes.some((scene) => /Another Christmas frame/.test(scene)), false);
+const quirkyAgain = assembleThemeScenes({ themeEn: "Christmas", drafts: [], count: 20, variety: 1 });
+assert.notEqual(quirkyScenes.join("\n"), quirkyAgain.join("\n"));
+const chefBrief = stockBrief({
+  themeIt: "Cat",
+  customPrompt: "chef cat",
+  targetCount: 6,
+  ratio: "3:2",
+});
+assert.equal(chefBrief.themeEn, "chef cat");
+const chefPlan = buildPlan({
+  brief: chefBrief,
+  modelId: DEFAULT_MODEL_ID,
+  safetyCap: 6,
+  variety: 1,
+  creative: parseCreative({ visualStyle: "photo", lighting: "auto", people: "auto" }),
+});
+assert.equal(chefPlan.length, 6);
+for (const slot of chefPlan) {
+  assert.match(slot.prompt, /chef/i);
+  assert.equal(/\bbiker\b/i.test(slot.prompt), false);
+}
+const chefPlanner = scenePlannerSystem(0.7, parseCreative({ visualStyle: "photo" }), "chef cat");
+assert.match(chefPlanner, /chef cat/i);
+assert.match(chefPlanner, /every scene must depict that exact subject and role/i);
+assert.match(chefPlanner, /Never change "chef" into "biker"/);
+const swapped = assembleThemeScenes({
+  themeEn: "a cat",
+  drafts: ["A chef cat biker in a leather jacket riding a chopper"],
+  count: 4,
+  variety: 1,
+  subjectLock: "chef cat",
+});
+assert.equal(swapped.some((scene) => /\bbiker\b/i.test(scene)), false);
+assert.equal(swapped.every((scene) => /chef cat/i.test(scene)), true);
+rememberScenes("chef cat", ["chef cat flambéing a pan in a bright kitchen"]);
+assert.equal(rememberedScenes("chef cat").some((scene) => /flambéing|flambeing/i.test(scene)), true);
+clearSceneMemory();
+assert.equal(sceneTemperature(0.2), 0.55);
+assert.equal(sceneTemperature(0.5), 0.55);
+assert.equal(sceneTemperature(1), 0.85);
+const foodPlan = buildPlan({
+  brief: stockBrief({ themeIt: "Food & Drink", customPrompt: "", targetCount: 4, ratio: "3:2" }),
+  modelId: DEFAULT_MODEL_ID,
+  safetyCap: 4,
+  variety: 0.5,
+  creative: parseCreative({ visualStyle: "photo", lighting: "dramatic", people: "auto" }),
+});
+assert.equal(foodPlan.length, 4);
+for (const slot of foodPlan) {
+  assert.match(slot.prompt, /fresh, healthy, appetizing food — never rotten, spoiled, moldy, or wilted/);
+  assert.match(slot.prompt, /dramatic studio rim lighting with rich contrast highlighting fresh, appetizing textures/);
+  assert.equal(/chiaroscuro/i.test(slot.prompt), false);
+}
+const decayedPlan = buildPlan({
+  brief: stockBrief({ themeIt: "Food & Drink", customPrompt: "rotten moldy fruit", targetCount: 2, ratio: "1:1" }),
+  modelId: DEFAULT_MODEL_ID,
+  safetyCap: 2,
+  variety: 0.5,
+  creative: parseCreative({ visualStyle: "photo", lighting: "dramatic", people: "none" }),
+});
+for (const slot of decayedPlan) {
+  assert.equal(/never rotten, spoiled, moldy, or wilted/i.test(slot.prompt), false);
+  assert.equal(/chiaroscuro/i.test(slot.prompt), false);
+}
 const illustrationPlanner = scenePlannerSystem(1, {
   visualStyle: "illustration",
   lighting: "auto",
@@ -541,7 +606,53 @@ assert.match(inspector, /The image is a realistic photograph instead of the requ
 assert.match(inspector, /Visible person or hand in a No People batch/);
 assert.match(inspector, /NEVER reject an image because its scenario is quirky/);
 assert.match(inspector, /Santa on a motorcycle/);
+assert.match(inspector, /tines on both ends/);
+assert.match(inspector, /Animal paws, fur, fabric folds, shadows, leaves, food shapes, and cutlery handles or tines are NOT human hands or people/);
 assert.equal(inspector.includes("HAND & FINGER ANATOMY INSPECTION"), false);
+const foodInspector = holisticInspectorPrompt(
+  { visualStyle: "photo", lighting: "dramatic", framing: "auto", people: "none", copySpace: "auto" },
+  "A bowl of fresh pasta",
+);
+assert.match(foodInspector, /fresh, healthy, appetizing food — never rotten, spoiled, moldy, or wilted/);
+assert.match(foodInspector, /rotten, moldy, spoiled, or unappetizingly decayed/);
+const rottenInspector = holisticInspectorPrompt(
+  { visualStyle: "photo", lighting: "dramatic", framing: "auto", people: "none", copySpace: "auto" },
+  "A still life of rotten moldy fruit",
+);
+assert.equal(/never rotten, spoiled, moldy, or wilted/i.test(rottenInspector), false);
+const doubleFork = interpretReview(
+  '{"keep":false,"defect":"integrity","reason":"The fork has tines on both ends and no handle."}',
+);
+assert.equal(doubleFork?.verdict, "reject");
+assert.match(doubleFork?.reason ?? "", /tines on both ends/i);
+const lunaHand = interpretReview(
+  '{"keep":false,"defect":"people","reason":"A human hand is clearly visible beside the paw."}',
+);
+const geminiClear = interpretReview('{"keep":true,"defect":"none","reason":"No person or hand is present."}');
+const geminiHand = interpretReview(
+  '{"keep":false,"defect":"people","reason":"A real human hand is in the frame."}',
+);
+assert.equal(lunaHand?.verdict, "reject");
+assert.equal(
+  needsPeopleConfirmation("none", { keep: false, defect: "people", reason: "A human hand is clearly visible beside the paw." }),
+  true,
+);
+assert.equal(
+  needsPeopleConfirmation("none", { keep: false, defect: "anatomy", reason: "A hand with extra fingers is visible." }),
+  true,
+);
+assert.equal(
+  needsPeopleConfirmation("none", { keep: false, defect: "anatomy", reason: "The face is warped and asymmetrical." }),
+  false,
+);
+assert.equal(
+  needsPeopleConfirmation("none", { keep: false, defect: "floating", reason: "The cup is floating above the table." }),
+  false,
+);
+assert.equal(needsPeopleConfirmation("auto", { keep: false, defect: "people", reason: "A hand is visible." }), false);
+assert.equal(resolveNoPeopleConfirmation(lunaHand!, geminiClear!).verdict, "keep");
+assert.equal(resolveNoPeopleConfirmation(lunaHand!, geminiHand!).verdict, "reject");
+assert.equal(resolveNoPeopleConfirmation(lunaHand!, null).verdict, "reject");
 assert.equal(getModel("recraft/recraft-v4.1-flash")?.role, "photo");
 const pourPlan = buildPlan({
   brief: {

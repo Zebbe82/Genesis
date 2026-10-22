@@ -206,6 +206,13 @@ export function Studio({ jobId }: { jobId?: string }) {
   }, [loadJobs]);
 
   useEffect(() => {
+    if (!jobId) return;
+    loadJobs();
+    const timer = window.setInterval(loadJobs, 5000);
+    return () => window.clearInterval(timer);
+  }, [jobId, loadJobs]);
+
+  useEffect(() => {
     if (!hydrated) return;
     const memory: SidebarMemory = {
       themeId: themeIt,
@@ -359,6 +366,7 @@ export function Studio({ jobId }: { jobId?: string }) {
         setError(payload.error || raw.trim().slice(0, 400) || "Could not start the batch.");
         return;
       }
+      loadJobs();
       router.push(`/jobs/${payload.id}`);
     } catch (startError) {
       const message = startError instanceof Error ? startError.message : "";
@@ -411,8 +419,11 @@ export function Studio({ jobId }: { jobId?: string }) {
       <aside className="flex w-full shrink-0 flex-col border-neutral-800 bg-[#202020] lg:h-[calc(100vh-4.5rem)] lg:w-[400px] lg:border-r">
         <div className="flex flex-1 flex-col gap-3 overflow-y-auto px-4 py-4">
         {jobId ? (
-          <Link href="/" className="text-sm text-white underline underline-offset-4">
-            + New Batch / Overview
+          <Link
+            href="/"
+            className={cn(buttonVariants(), "h-10 justify-center bg-[#d5ead4] text-sm font-semibold text-[#142016] hover:bg-[#e7f6e6]")}
+          >
+            + New Batch
           </Link>
         ) : null}
         <Section title="1. Theme & Creative Style">
@@ -441,8 +452,8 @@ export function Studio({ jobId }: { jobId?: string }) {
               {customTheme
                 ? variety <= 0.15
                   ? "Low variety uses this text as the scene prompt."
-                  : "Genesis expands this into varied scenes that stay on your topic."
-                : "If left blank, Genesis automatically writes varied prompts on your chosen theme."}
+                  : "Every scene keeps this exact subject and role. Variety changes the action, setting, and mood."
+                : "A custom prompt locks that subject into every scene. Leave it blank and Genesis writes varied prompts on the theme."}
             </p>
           </Field>
           <div className="flex flex-col gap-1">
@@ -748,7 +759,7 @@ export function Studio({ jobId }: { jobId?: string }) {
 
       <div className="min-w-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
         {jobId ? (
-          <BatchWorkspace id={jobId} onStatus={setBatchStatus} />
+          <BatchWorkspace id={jobId} jobs={jobs} onStatus={setBatchStatus} onOpenFolder={(path) => void openFolder(path)} />
         ) : (
           <Overview
             theme={themeIt}
@@ -928,7 +939,18 @@ function Workflow() {
   );
 }
 
-function BatchWorkspace({ id, onStatus }: { id: string; onStatus: (status: string) => void }) {
+function BatchWorkspace({
+  id,
+  jobs,
+  onStatus,
+  onOpenFolder,
+}: {
+  id: string;
+  jobs: JobSummary[];
+  onStatus: (status: string) => void;
+  onOpenFolder: (path: string | null) => void;
+}) {
+  const router = useRouter();
   const [job, setJob] = useState<JobView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [keywording, setKeywording] = useState(false);
@@ -1024,22 +1046,62 @@ function BatchWorkspace({ id, onStatus }: { id: string; onStatus: (status: strin
   const keywordsReady = keptAreKeyworded(job.images);
   const readyToDownload = keywordsReady && keptAreUpscaled(job.images);
 
+  const switchItems = jobs.map((item) => ({
+    id: item.id,
+    label: `${item.orderText} · ${item.status} · ${item.keptCount}/${item.targetCount}`,
+  }));
+  if (!switchItems.some((item) => item.id === id)) {
+    switchItems.unshift({
+      id,
+      label: `${job.brief.themeIt} · ${job.status} · ${job.keptCount}/${job.targetCount}`,
+    });
+  }
+
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h1 className="text-xl font-medium text-white">{job.brief.themeIt}</h1>
-        <p className="text-sm text-neutral-400">
-          {job.targetCount} good images · {job.images[0]?.requestedRatio ?? ""} · {job.modelName}
-        </p>
-      </div>
-      <section className="rounded-2xl bg-[#262626] px-4 py-3" aria-live="polite">
-        <div className="mb-3 flex items-start justify-between gap-3">
-          <p className="text-sm text-neutral-300">{progress.stepTitle}</p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-xl font-medium text-white">{job.brief.themeIt}</h1>
+          <p className="text-sm text-neutral-400">
+            {job.targetCount} good images · {job.images[0]?.requestedRatio ?? ""} · {job.modelName}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            id="new-batch-button"
+            href="/"
+            className={cn(buttonVariants(), "h-10 bg-[#d5ead4] px-4 text-sm font-semibold text-[#142016] hover:bg-[#e7f6e6]")}
+          >
+            + New Batch
+          </Link>
+          <Link
+            id="all-batches-button"
+            href="/"
+            className={cn(buttonVariants({ variant: "outline" }), "h-10 border-neutral-500 bg-[#141414] text-sm font-semibold text-white hover:bg-[#1a1a1a]")}
+          >
+            All Batches
+          </Link>
+          <select
+            id="batch-switcher"
+            aria-label="Recent batches"
+            className="h-10 max-w-[260px] rounded-lg border border-neutral-600 bg-[#141414] px-2 text-sm font-medium text-white"
+            value={id}
+            onChange={(event) => {
+              const next = event.target.value;
+              if (next && next !== id) router.push(`/jobs/${next}`);
+            }}
+          >
+            {switchItems.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.label}
+              </option>
+            ))}
+          </select>
           {job.status === "running" ? (
             <Button
               id="stop-button-panel"
               type="button"
-              className="h-9 bg-red-700 text-white hover:bg-red-600"
+              className="h-10 bg-red-700 text-white hover:bg-red-600"
               onClick={() => {
                 void fetch(`/api/jobs/${id}/stop`, { method: "POST" }).then(() => load());
               }}
@@ -1047,7 +1109,13 @@ function BatchWorkspace({ id, onStatus }: { id: string; onStatus: (status: strin
               Stop Batch
             </Button>
           ) : null}
+          <Button type="button" variant="outline" className="h-10" onClick={() => onOpenFolder(job.outputFolder)}>
+            Open Folder
+          </Button>
         </div>
+      </div>
+      <section className="rounded-2xl bg-[#262626] px-4 py-3" aria-live="polite">
+        <p className="mb-3 text-sm text-neutral-300">{progress.stepTitle}</p>
         <div className="mb-2 h-2 overflow-hidden rounded-full bg-[#141414]">
           <div className="h-full rounded-full bg-[#d7e0d4]" style={{ width: `${progress.percent}%` }} />
         </div>

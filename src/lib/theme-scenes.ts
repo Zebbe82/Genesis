@@ -52,30 +52,55 @@ const CHRISTMAS_SCENES = [
 ];
 
 /**
- * Quirky, ironic, and out-of-context twists for any theme.
- * Used only when variety is above 0.25. Classic banks stay literal.
+ * Situational, setting, and mood variations. The subject stays itself.
+ * Used only when variety is above 0.25. Order changes on every fill.
  */
-const TWIST_PATTERNS = [
-  "A {theme} biker in a leather jacket riding a chopper",
-  "A {theme} DJ working a club turntable late at night",
-  "A {theme} mechanic stretched under a raised hood",
-  "A {theme} extreme athlete frozen mid-stunt",
-  "A {theme} rockstar under a small stage spotlight",
-  "A {theme} surfer carrying a board toward the water",
-  "A {theme} figure lounging on a tropical beach with a surfboard",
-  "A {theme} figure in a desert diner booth at noon",
-  "A {theme} scene in a laundromat at midnight",
-  "A {theme} camping setup in a jungle clearing",
-  "A stressed, exhausted {theme} figure over a mountain of bills and spreadsheets",
-  "A {theme} figure having a stiff drink at a dim bar counter",
-  "A {theme} figure taking a cigarette break in a back alley",
-  "A {theme} figure buried under a storm of sticky notes",
-  "A {theme} figure falling asleep at a cluttered desk",
-  "A {theme} figure stuck in bumper-to-bumper traffic",
-  "A {theme} figure struggling with a self-checkout machine",
-  "A {theme} figure untangling a nest of cables",
-  "A {theme} figure in video-call chaos with too many windows",
+const SITUATION_PATTERNS = [
+  "A quiet sunlit morning centered on {theme}",
+  "A rain-streaked afternoon whose subject is {theme}",
+  "A blue-hour moment arranged around {theme}",
+  "A tidy studio sweep with {theme} as the only subject",
+  "A weekend market stall devoted to {theme}",
+  "A late-night pause whose focus is {theme}",
+  "A windswept outdoor path featuring {theme}",
+  "A calm reading corner arranged around {theme}",
+  "A bright storefront display of {theme}",
+  "A misty dawn scene featuring {theme}",
+  "A festive table setting whose focus is {theme}",
+  "A travel afternoon whose subject stays {theme}",
+  "A snow-dusted doorway scene about {theme}",
+  "A warm lamp-lit evening centered on {theme}",
+  "A breezy balcony moment with {theme}",
+  "A busy midday queue whose subject is {theme}",
+  "A spare gallery wall featuring {theme}",
+  "A garden path in full bloom with {theme}",
 ];
+
+/** Professions the fallback must never invent when the user named a different role. */
+const UNRELATED_JOB = /\b(bikers?|djs?|mechanic|mechanics|rockstars?|rock star|surfers?|bartenders?)\b/i;
+
+let situationNonce = 0;
+
+function variedSituations(theme: string): string[] {
+  situationNonce += 1;
+  const lines = SITUATION_PATTERNS.map((pattern) => pattern.replaceAll("{theme}", theme));
+  const shift = situationNonce % lines.length;
+  return [...lines.slice(shift), ...lines.slice(0, shift)];
+}
+
+/** Keeps a named subject and role. Drops a job swap the user did not ask for. */
+export function enforceSubject(scene: string, lock: string): string {
+  const subject = lock.trim();
+  let text = scene.trim();
+  if (!subject) return text;
+  if (UNRELATED_JOB.test(text) && !UNRELATED_JOB.test(subject)) {
+    text = `${subject} in a different setting, mood, and action, still exactly ${subject}`;
+  }
+  if (!text.toLowerCase().includes(subject.toLowerCase())) {
+    text = `${subject}. ${text}`;
+  }
+  return text.replace(/\s+/g, " ").trim();
+}
 
 /** Share of quirky scenes. Zero at or below 0.25, about 0.55 at variety 1. */
 export function twistShare(variety: number): number {
@@ -138,24 +163,23 @@ function withTheme(scene: string, themeEn: string): string {
   return `${trimmed}. This is a coherent ${themeEn} scene`;
 }
 
-function twistScenes(theme: string): string[] {
-  return TWIST_PATTERNS.map((pattern) => pattern.replaceAll("{theme}", theme));
-}
-
-/** Drafts first, then classic scenes, with quirky twists once variety is above 0.25. */
+/** Drafts first, then classic scenes. Situational fills are shuffled and only cover gaps. */
 export function assembleThemeScenes(input: {
   themeEn: string;
   drafts: readonly string[];
   count: number;
   variety: number;
   avoid?: readonly string[];
+  /** When set, every scene keeps this subject and role. */
+  subjectLock?: string;
 }): string[] {
-  const theme = input.themeEn.trim() || "the subject";
+  const lock = input.subjectLock?.trim() ?? "";
+  const theme = lock || input.themeEn.trim() || "the subject";
   const variety = Number.isFinite(input.variety) ? Math.min(1, Math.max(0, input.variety)) : 1;
   const local = scenesForTheme(theme).map((item) => item.scene);
   const width = variety <= 0 ? 1 : Math.max(1, Math.round(1 + (local.length - 1) * variety));
   const classic = local.slice(0, width);
-  const twists = twistShare(variety) > 0 ? twistScenes(theme) : [];
+  const twists = twistShare(variety) > 0 ? variedSituations(theme) : [];
   const mixed: string[] = input.drafts.map((scene) => withTheme(scene, theme));
   let classicIndex = 0;
   let twistIndex = 0;
@@ -181,7 +205,7 @@ export function assembleThemeScenes(input: {
     if (chosen.length >= input.count) break;
     const concept = conceptOf(candidate, [theme]);
     if (accepted.some((previous) => conceptsConflict(previous, concept, variety))) continue;
-    chosen.push(candidate);
+    chosen.push(lock ? enforceSubject(candidate, lock) : candidate);
     accepted.push(concept);
   }
   return chosen.slice(0, input.count);
