@@ -1,12 +1,28 @@
 import { conceptOf, conceptsConflict } from "./concepts";
-import { creativeRules, type CreativeControls } from "./creative";
-import { chatTextFailover, extractJson, isOpenRouterCreditError, openRouterConfigured, VISION_MODEL_CHAIN } from "./openrouter";
+import { creativeRules, stripPhotoLanguage, type CreativeControls } from "./creative";
+import { chatTextFailover, extractJson, isOpenRouterCreditError, openRouterConfigured } from "./openrouter";
 import { assembleThemeScenes, enforceSubject, twistShare } from "./theme-scenes";
 import { coreSubject } from "./themes";
 import type { Brief } from "./types";
 
-/** Fast text model for on-theme scene lists. Image models are not used here. */
+/** Fast text model kept as the last scene-writer fallback. Image models are not used here. */
 export const SCENE_PLAN_MODEL = "google/gemini-3.1-flash-lite";
+
+/** Parallel scene writers. Each batch interleaves their sentences. */
+export const SCENE_WRITER_MODELS = [
+  "google/gemini-3.8-flash",
+  "openai/gpt-5.6-luna",
+  "qwen/qwen3-vl-235b-a22b-instruct",
+  "openai/gpt-5.4-mini",
+] as const;
+
+export const SCENE_WRITER_FALLBACKS = [
+  "anthropic/claude-haiku-5.5",
+  "google/gemini-3.1-flash-lite",
+] as const;
+
+const ACTOR_WORD =
+  /\b(cats?|kittens?|dogs?|puppies|people|persons?|men|man|women|woman|children|child|babies|baby|animals?)\b/i;
 
 /** How many new scenes to ask for at a time so a 500-image batch does not plan everything up front. */
 export const SCENE_CHUNK = 30;
@@ -67,10 +83,28 @@ function readScenes(text: string): string[] {
 function roleLockLine(subject: string): string {
   const role = subject.trim();
   if (!role) return "";
+  const actor = role.match(ACTOR_WORD)?.[0];
   if (/\bchef\b/i.test(role)) {
-    return `The user's subject and role are mandatory in every single scene: "${role}". Every scene must depict that exact subject and role. Variety must come from the culinary action, dish, kitchen, mood, angle, or a comical kitchen predicament, such as flambéing a pan, kneading pizza dough, a sushi chef, a pastry chef dropping a cake, a street-food grill, or a stressed chef with burnt toast. Never change "chef" into "biker", "DJ", or an unrelated profession.`;
+    const cooking = actor
+      ? `The ${actor} must be visibly present in every scene as the chef, actively cooking or interacting with pans, utensils, or ingredients. Never show a plate of food, a dish, or a kitchen without the ${actor}. Do not replace the ${actor} with a standalone human chef or a plate of food.`
+      : "Variety must come from the culinary action, dish, kitchen, mood, angle, or a comical kitchen predicament, such as flambéing a pan, kneading pizza dough, a sushi chef, a pastry chef dropping a cake, a street-food grill, or a stressed chef with burnt toast.";
+    return `The user's subject and role are mandatory in every single scene: "${role}". Every scene must depict that exact subject and role. ${cooking} Never change "chef" into "biker", "DJ", or an unrelated profession.`;
   }
   return `The user's subject and role are mandatory in every single scene: "${role}". Every scene must depict that exact subject and role. Variety must come from the action, setting, mood, angle, or a comical predicament. Never change that role into a different profession such as a biker, DJ, mechanic, or rockstar.`;
+}
+
+/** Round-robin mix so one model's voice cannot fill the whole batch. */
+export function interleaveScenes(groups: readonly (readonly string[])[]): string[] {
+  const lists = groups.map((group) => group.filter((scene) => scene.trim()));
+  const longest = lists.reduce((max, list) => Math.max(max, list.length), 0);
+  const mixed: string[] = [];
+  for (let index = 0; index < longest; index += 1) {
+    for (const list of lists) {
+      const line = list[index];
+      if (line) mixed.push(line);
+    }
+  }
+  return mixed;
 }
 
 /** System prompt for one chunk of scenes. Illustration and 3D never ask for a camera. */
@@ -145,22 +179,39 @@ export async function planThemeScenes(input: {
   if (direction && direction.toLowerCase() !== themeEn.toLowerCase()) drafts.push(`${subject}. ${direction}`);
 
   if (openRouterConfigured() && input.count > 0) {
-    try {
-      const text = await chatTextFailover({
-        models: [SCENE_PLAN_MODEL, ...VISION_MODEL_CHAIN],
-        temperature: sceneTemperature(variety),
-        timeoutMs: 45_000,
-        system: scenePlannerSystem(variety, input.creative, lock),
-        user: `Theme words that must appear in every scene: ${subject}
+    const style = input.creative?.visualStyle;
+    const clean = (scene: string) => {
+      const locked = lock ? enforceSubject(scene, lock) : scene;
+      return style === "illustration" || style === "render3d" ? stripPhotoLanguage(locked) : locked;
+    };
+    const share = Math.max(1, Math.ceil(input.count / SCENE_WRITER_MODELS.length));
+    const user = `Theme words that must appear in every scene: ${subject}
 Theme label: ${themeIt}
 Mandatory subject and role, repeat it exactly in every scene: ${lock || subject}
 Variety: ${variety}
-How many scenes: ${input.count}
+How many scenes: ${share}
 Optional direction, ignored when empty: ${direction || "none"}
 Creative rules: ${rules || "none"}
-Already used angles, do not repeat: ${avoided.length > 0 ? avoided.join(" | ") : "none"}`,
-      });
-      drafts.push(...readScenes(text).map((scene) => (lock ? enforceSubject(scene, lock) : scene)));
+Already used angles, do not repeat: ${avoided.length > 0 ? avoided.join(" | ") : "none"}`;
+    try {
+      const settled = await Promise.allSettled(
+        SCENE_WRITER_MODELS.map((model) =>
+          chatTextFailover({
+            models: [model, ...SCENE_WRITER_FALLBACKS],
+            temperature: sceneTemperature(variety),
+            timeoutMs: 45_000,
+            system: scenePlannerSystem(variety, input.creative, lock),
+            user,
+          }),
+        ),
+      );
+      const credit = settled.find((item) => item.status === "rejected" && isOpenRouterCreditError(item.reason));
+      if (credit?.status === "rejected") throw credit.reason;
+      drafts.push(
+        ...interleaveScenes(
+          settled.map((item) => (item.status === "fulfilled" ? readScenes(item.value).map(clean) : [])),
+        ),
+      );
     } catch (error) {
       if (isOpenRouterCreditError(error)) throw error;
     }

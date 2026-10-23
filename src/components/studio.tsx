@@ -32,20 +32,20 @@ import {
 import { genesisBridge } from "@/lib/desktop";
 import { displayedReason, isParserMiss } from "@/lib/cull-reason";
 import { keptAreKeyworded, keptAreUpscaled } from "@/lib/delivery";
-import { CULL_USD_PER_CHECK, MAX_TARGET, cullModelLabel, estimateCost, formatUsd, getModel, modelMenuLabel, previewRatio, resolveModelId } from "@/lib/models";
+import { CULL_USD_PER_CHECK, MAX_TARGET, estimateCost, formatUsd, getModel, modelMenuLabel, previewRatio, resolveModelId } from "@/lib/models";
 import { imageCatalog } from "@/lib/providers/catalog";
 import { batchProgress, imageStep } from "@/lib/pipeline";
 import { MAX_LONG_SIDE, MIN_LONG_SIDE, isRatio } from "@/lib/ratios";
 import { DESTINATION_REQUIRED } from "@/lib/user-messages";
 import { CUSTOM_THEME, stockBrief, themeChoices } from "@/lib/themes";
 import { cn } from "@/lib/utils";
-import type { JobSummary, JobView } from "@/lib/types";
+import type { CullingMode, JobSummary, JobView } from "@/lib/types";
 
 const models = imageCatalog.flatMap((provider) => provider.models);
 const themes = themeChoices();
 const KEEP_PRESETS = [5, 10, 25, 50, 100, 250, 500] as const;
 const SIDEBAR_KEY = "genesis.sidebar";
-const LANE_CHOICES = [1, 2, 4] as const;
+const LANE_CHOICES = [1, 2, 4, 8, 10] as const;
 const LONG_SIDES = [1200, 1250, 1300, 1350, 1400, 1450, 1500] as const;
 const FORM_RATIOS = ["3:2", "4:3", "16:9", "1:1", "9:16", "2:3", "21:9"] as const;
 
@@ -81,6 +81,7 @@ type SidebarMemory = {
   copySpace?: CopySpace;
   modelId?: string;
   concurrency?: number;
+  cullingMode?: CullingMode;
   aspectRatio?: string;
   customRatio?: string;
   ratioCustom?: boolean;
@@ -119,6 +120,7 @@ export function Studio({ jobId }: { jobId?: string }) {
   const [lanes, setLanes] = useState<(typeof LANE_CHOICES)[number]>(2);
   const [compoundKeywords, setCompoundKeywords] = useState(false);
   const [upscaleEnabled, setUpscaleEnabled] = useState(true);
+  const [cullingMode, setCullingMode] = useState<CullingMode>("auto");
   const [ratio, setRatio] = useState<string>("3:2");
   const [customRatio, setCustomRatio] = useState("32:9");
   const [ratioCustom, setRatioCustom] = useState(false);
@@ -161,7 +163,10 @@ export function Studio({ jobId }: { jobId?: string }) {
     if (memory.people) setPeople(memory.people);
     if (memory.copySpace) setCopySpace(memory.copySpace);
     setModelId(resolveModelId(memory.modelId || legacyModel));
-    if (memory.concurrency === 1 || memory.concurrency === 2 || memory.concurrency === 4) setLanes(memory.concurrency);
+    if (typeof memory.concurrency === "number" && (LANE_CHOICES as readonly number[]).includes(memory.concurrency)) {
+      setLanes(memory.concurrency as (typeof LANE_CHOICES)[number]);
+    }
+    if (memory.cullingMode === "manual" || memory.cullingMode === "auto") setCullingMode(memory.cullingMode);
     if (typeof memory.aspectRatio === "string" && memory.aspectRatio) setRatio(memory.aspectRatio);
     if (typeof memory.customRatio === "string" && memory.customRatio) setCustomRatio(memory.customRatio);
     if (typeof memory.ratioCustom === "boolean") setRatioCustom(memory.ratioCustom);
@@ -175,13 +180,26 @@ export function Studio({ jobId }: { jobId?: string }) {
     loadStatus();
     void fetch("/api/settings", { cache: "no-store" })
       .then((response) => response.json())
-      .then((payload: { outputFolder?: string | null; compoundKeywords?: boolean; upscaleEnabled?: boolean }) => {
+      .then((payload: { outputFolder?: string | null; compoundKeywords?: boolean; upscaleEnabled?: boolean; cullingMode?: CullingMode }) => {
         const savedFolder = typeof memory.outputDir === "string" ? memory.outputDir : null;
         const serverFolder = payload.outputFolder ?? null;
         setFolder(savedFolder || serverFolder);
         if (typeof memory.compoundKeywords !== "boolean") setCompoundKeywords(payload.compoundKeywords === true);
         if (typeof memory.upscaleEnabled !== "boolean" && typeof payload.upscaleEnabled === "boolean") {
           setUpscaleEnabled(payload.upscaleEnabled);
+        }
+        if (memory.cullingMode !== "manual" && memory.cullingMode !== "auto" && (payload.cullingMode === "manual" || payload.cullingMode === "auto")) {
+          setCullingMode(payload.cullingMode);
+        }
+        if (
+          (memory.cullingMode === "manual" || memory.cullingMode === "auto") &&
+          memory.cullingMode !== payload.cullingMode
+        ) {
+          void fetch("/api/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cullingMode: memory.cullingMode }),
+          }).catch(() => undefined);
         }
         if (typeof memory.upscaleEnabled === "boolean" && memory.upscaleEnabled !== payload.upscaleEnabled) {
           void fetch("/api/settings", {
@@ -232,6 +250,7 @@ export function Studio({ jobId }: { jobId?: string }) {
       targetKept: targetCount,
       compoundKeywords,
       upscaleEnabled,
+      cullingMode,
       outputDir: folder,
     };
     window.localStorage.setItem(SIDEBAR_KEY, JSON.stringify(memory));
@@ -255,6 +274,7 @@ export function Studio({ jobId }: { jobId?: string }) {
     targetCount,
     compoundKeywords,
     upscaleEnabled,
+    cullingMode,
     folder,
   ]);
 
@@ -352,6 +372,7 @@ export function Studio({ jobId }: { jobId?: string }) {
           people,
           copySpace,
           upscaleEnabled,
+          cullingMode,
         }),
       });
       const raw = await response.text();
@@ -543,7 +564,7 @@ export function Studio({ jobId }: { jobId?: string }) {
                 value={lanes}
                 onChange={(event) => {
                   const next = Number(event.target.value);
-                  setLanes(next === 1 || next === 4 ? next : 2);
+                  setLanes((LANE_CHOICES as readonly number[]).includes(next) ? (next as (typeof LANE_CHOICES)[number]) : 2);
                 }}
               >
                 {LANE_CHOICES.map((count) => (
@@ -705,6 +726,30 @@ export function Studio({ jobId }: { jobId?: string }) {
               </span>
             </label>
           </div>
+          <Field label="Culling" htmlFor="culling-mode">
+            <select
+              id="culling-mode"
+              className={fieldClass}
+              value={cullingMode}
+              onChange={(event) => {
+                const next = event.target.value === "manual" ? "manual" : "auto";
+                setCullingMode(next);
+                void fetch("/api/settings", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ cullingMode: next }),
+                }).catch(() => undefined);
+              }}
+            >
+              <option value="auto">Automatic (AI Judge)</option>
+              <option value="manual">Manual (Review Yourself)</option>
+            </select>
+            <p className="text-xs text-neutral-400">
+              {cullingMode === "manual"
+                ? "Every generation is kept for you to reject. Keywording and export start when you send the kept images."
+                : "The AI judge keeps or rejects each wave until the target is filled, then keywords and exports."}
+            </p>
+          </Field>
           <SecretsPanel onSaved={loadStatus} />
           {cost && model ? (
             <div className="rounded-xl bg-[#262626] px-3 py-3">
@@ -714,7 +759,7 @@ export function Studio({ jobId }: { jobId?: string }) {
               </p>
               <p className="mt-1 text-xs leading-5 text-neutral-400">
                 {targetCount} good images · {model.name} · {lanes} {lanes === 1 ? "lane" : "lanes"}. Generation uses a safety cap of 3×.
-                QA culling uses {cullModelLabel(people)}, about {formatUsd(CULL_USD_PER_CHECK)} per check. Variety does not change the price.
+                Automatic culling uses a 2-of-3 jury, about {formatUsd(CULL_USD_PER_CHECK)} per check. Variety does not change the price.
               </p>
             </div>
           ) : null}
@@ -1097,6 +1142,17 @@ function BatchWorkspace({
               </option>
             ))}
           </select>
+          {job.cullingMode === "manual" && job.status !== "running" ? (
+            <Button
+              id="send-kept-button"
+              type="button"
+              className="h-10 bg-[#d5ead4] px-4 text-sm font-semibold text-[#142016] hover:bg-[#e7f6e6]"
+              disabled={keywording || job.keywordStatus === "running" || kept.length === 0 || readyToDownload}
+              onClick={() => void keyword()}
+            >
+              Send Kept Images to PhotoKeyworder & Export
+            </Button>
+          ) : null}
           {job.status === "running" ? (
             <Button
               id="stop-button-panel"
@@ -1147,11 +1203,20 @@ function BatchWorkspace({
         <Button
           id="keyword-button"
           type="button"
-          variant="outline"
+          variant={job.cullingMode === "manual" ? "default" : "outline"}
+          className={
+            job.cullingMode === "manual"
+              ? "h-12 bg-[#d5ead4] px-5 text-base font-semibold text-[#142016] hover:bg-[#e7f6e6]"
+              : undefined
+          }
           disabled={job.status === "running" || keywording || job.keywordStatus === "running" || kept.length === 0 || readyToDownload}
           onClick={() => void keyword()}
         >
-          {job.keywordStatus === "partial" || job.keywordStatus === "failed" ? "Resume keywording" : "Send kept images to PhotoKeyworder"}
+          {job.cullingMode === "manual"
+            ? "Send Kept Images to PhotoKeyworder & Export"
+            : job.keywordStatus === "partial" || job.keywordStatus === "failed"
+              ? "Resume keywording"
+              : "Send kept images to PhotoKeyworder"}
         </Button>
         <a
           href={keywordsReady ? `/api/jobs/${id}/csv` : undefined}

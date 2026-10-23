@@ -24,7 +24,9 @@ export function displayedReason(image: {
   reason?: string | null;
 }): string {
   if (image.verdict === "keep") {
-    return image.verdictSource === "override" ? "Kept manually." : CLEAR_KEEP_REASON;
+    if (image.verdictSource === "override") return "Kept manually.";
+    if (image.verdictSource === "generation") return image.reason?.trim() || "Ready for review.";
+    return CLEAR_KEEP_REASON;
   }
   return shownCullReason(image.reason);
 }

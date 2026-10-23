@@ -43,6 +43,7 @@ export type JobRow = {
   copy_space: string;
   output_folder: string | null;
   upscale_enabled: number;
+  culling_mode: string;
   pipeline_stage: string;
   created_at: string;
   updated_at: string;
@@ -142,6 +143,7 @@ function openDatabase(): DatabaseSync {
     ["copy_space", "TEXT NOT NULL DEFAULT 'auto'"],
     ["output_folder", "TEXT"],
     ["upscale_enabled", "INTEGER NOT NULL DEFAULT 1"],
+    ["culling_mode", "TEXT NOT NULL DEFAULT 'auto'"],
     ["pipeline_stage", "TEXT NOT NULL DEFAULT 'generate'"],
   ];
   const freshColumns = db.prepare("PRAGMA table_info(jobs)").all() as { name: string }[];
@@ -191,6 +193,7 @@ export function createJob(input: {
   copySpace?: string;
   outputFolder?: string | null;
   upscaleEnabled?: boolean;
+  cullingMode?: string;
 }): void {
   const stamp = now();
   getDb()
@@ -199,8 +202,8 @@ export function createJob(input: {
         id, order_text, target_count, brief_json, model_id, auto_keyword, safety_cap,
         status, kept_count, attempt_count, keyword_status, simulation, plan_json,
         long_side, generation_lanes, visual_style, lighting, framing, people, copy_space,
-        output_folder, upscale_enabled, pipeline_stage, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, 'off', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'generate', ?, ?)`,
+        output_folder, upscale_enabled, culling_mode, pipeline_stage, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, 'off', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'generate', ?, ?)`,
     )
     .run(
       input.id,
@@ -213,7 +216,13 @@ export function createJob(input: {
       input.simulation ? 1 : 0,
       JSON.stringify(input.plan),
       input.longSide,
-      input.generationLanes === 1 || input.generationLanes === 4 ? input.generationLanes : 2,
+      input.generationLanes === 1 ||
+      input.generationLanes === 2 ||
+      input.generationLanes === 4 ||
+      input.generationLanes === 8 ||
+      input.generationLanes === 10
+        ? input.generationLanes
+        : 2,
       input.visualStyle || "photo",
       input.lighting || "auto",
       input.framing || "auto",
@@ -221,6 +230,7 @@ export function createJob(input: {
       input.copySpace || "auto",
       input.outputFolder ?? null,
       input.upscaleEnabled === false ? 0 : 1,
+      input.cullingMode === "manual" ? "manual" : "auto",
       stamp,
       stamp,
     );
@@ -480,6 +490,7 @@ export function toJobView(row: JobRow): JobView {
     copySpace: fresh.copy_space || "auto",
     outputFolder: fresh.output_folder ?? null,
     upscaleEnabled: fresh.upscale_enabled !== 0,
+    cullingMode: fresh.culling_mode === "manual" ? "manual" : "auto",
     pipelineStage:
       fresh.pipeline_stage === "keyword" || fresh.pipeline_stage === "export" || fresh.pipeline_stage === "done"
         ? fresh.pipeline_stage

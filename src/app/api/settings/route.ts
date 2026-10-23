@@ -12,6 +12,7 @@ export async function POST(request: Request) {
     outputFolder?: unknown;
     compoundKeywords?: unknown;
     upscaleEnabled?: unknown;
+    cullingMode?: unknown;
   } | null;
   if (!body) return Response.json({ error: "Richiesta vuota." }, { status: 400 });
   try {

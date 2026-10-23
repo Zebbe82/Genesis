@@ -1,13 +1,20 @@
 import fs from "node:fs";
 import path from "node:path";
 import { dataDir } from "./db";
+import type { CullingMode } from "./types";
 
 export type LocalSettings = {
   outputFolder: string | null;
   compoundKeywords: boolean;
   /** 4x GPU upscale before export. Missing key means on. */
   upscaleEnabled: boolean;
+  /** Missing key means the AI judge. */
+  cullingMode: CullingMode;
 };
+
+export function parseCullingMode(value: unknown, fallback: CullingMode = "auto"): CullingMode {
+  return value === "manual" || value === "auto" ? value : fallback;
+}
 
 function settingsPath(): string {
   return path.join(dataDir(), "settings.json");
@@ -30,15 +37,17 @@ export function readLocalSettings(): LocalSettings {
       outputFolder?: unknown;
       compoundKeywords?: unknown;
       upscaleEnabled?: unknown;
+      cullingMode?: unknown;
     };
     const folder = typeof parsed.outputFolder === "string" ? usableFolder(parsed.outputFolder) : null;
     return {
       outputFolder: folder,
       compoundKeywords: parsed.compoundKeywords === true,
       upscaleEnabled: parsed.upscaleEnabled !== false,
+      cullingMode: parseCullingMode(parsed.cullingMode),
     };
   } catch {
-    return { outputFolder: null, compoundKeywords: false, upscaleEnabled: true };
+    return { outputFolder: null, compoundKeywords: false, upscaleEnabled: true, cullingMode: "auto" };
   }
 }
 
@@ -46,6 +55,7 @@ export function updateLocalSettings(patch: {
   outputFolder?: unknown;
   compoundKeywords?: unknown;
   upscaleEnabled?: unknown;
+  cullingMode?: unknown;
 }): LocalSettings {
   const current = readLocalSettings();
   let outputFolder = current.outputFolder;
@@ -63,7 +73,8 @@ export function updateLocalSettings(patch: {
       : current.compoundKeywords;
   const upscaleEnabled =
     typeof patch.upscaleEnabled === "boolean" ? patch.upscaleEnabled : current.upscaleEnabled;
-  const next: LocalSettings = { outputFolder, compoundKeywords, upscaleEnabled };
+  const cullingMode = parseCullingMode(patch.cullingMode, current.cullingMode);
+  const next: LocalSettings = { outputFolder, compoundKeywords, upscaleEnabled, cullingMode };
   fs.mkdirSync(dataDir(), { recursive: true });
   fs.writeFileSync(settingsPath(), JSON.stringify(next));
   return next;

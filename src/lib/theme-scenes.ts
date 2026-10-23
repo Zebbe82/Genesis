@@ -88,7 +88,10 @@ function variedSituations(theme: string): string[] {
   return [...lines.slice(shift), ...lines.slice(0, shift)];
 }
 
-/** Keeps a named subject and role. Drops a job swap the user did not ask for. */
+const ACTOR_WORD =
+  /\b(cats?|kittens?|dogs?|puppies|people|persons?|men|man|women|woman|children|child|babies|baby|animals?)\b/i;
+
+/** Keeps a named subject and role. A cat chef is never replaced by a plate of food. */
 export function enforceSubject(scene: string, lock: string): string {
   const subject = lock.trim();
   let text = scene.trim();
@@ -96,8 +99,16 @@ export function enforceSubject(scene: string, lock: string): string {
   if (UNRELATED_JOB.test(text) && !UNRELATED_JOB.test(subject)) {
     text = `${subject} in a different setting, mood, and action, still exactly ${subject}`;
   }
-  if (!text.toLowerCase().includes(subject.toLowerCase())) {
-    text = `${subject}. ${text}`;
+  const actor = subject.match(ACTOR_WORD)?.[0];
+  const chef = /\bchef\b/i.test(subject);
+  const missingSubject = !text.toLowerCase().includes(subject.toLowerCase());
+  const missingActor = Boolean(actor) && !ACTOR_WORD.test(text);
+  const missingChef = chef && !/\bchef\b/i.test(text);
+  if (missingSubject || missingActor || missingChef) {
+    text =
+      chef && actor
+        ? `${subject}. A ${actor} chef is visibly cooking and interacting with the kitchen, never a plate of food alone. ${text}`
+        : `${subject}. ${text}`;
   }
   return text.replace(/\s+/g, " ").trim();
 }

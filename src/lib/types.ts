@@ -5,6 +5,8 @@ export type RatioQuota = {
   count: number;
 };
 
+export type CullingMode = "auto" | "manual";
+
 export type Brief = {
   themeIt: string;
   themeEn: string;
@@ -15,6 +17,8 @@ export type Brief = {
   centralCopyspace: boolean;
   noText: boolean;
   notes: string[];
+  /** Short catalog subject, such as "a cat". Empty for a custom theme. */
+  baseSubject?: string;
 };
 
 export type PlannedPrompt = {
@@ -100,6 +104,8 @@ export type JobView = {
   outputFolder: string | null;
   /** Snapshotted when the batch starts. Default is on. */
   upscaleEnabled: boolean;
+  /** Automatic AI judge, or keep every generation for a person to review. */
+  cullingMode: CullingMode;
   pipelineStage: PipelineStage;
   createdAt: string;
   updatedAt: string;

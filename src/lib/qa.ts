@@ -2,7 +2,8 @@ import sharp from "sharp";
 import { foodMustStayFresh, FRESH_FOOD_LINE, parseCreative, type CreativeControls, type VisualStyle } from "./creative";
 import type { Brief, CullDefect } from "./types";
 import { chatTextFailover, extractJson, isOpenRouterCreditError } from "./openrouter";
-import { CULL_MODEL_PREFERRED, cullChainFor, isNoPeople } from "./models";
+import { isNoPeople } from "./models";
+import { categorySubject } from "./themes";
 import { CLEAR_KEEP_REASON, isParserMiss } from "./cull-reason";
 import { cullModuleById, type CullModule } from "./cull-checklist";
 
@@ -43,8 +44,51 @@ const STYLE_PHOTO = "The image is an illustration instead of the requested reali
 const PEOPLE_NONE = "Visible person or hand in a No People batch.";
 const CUT_VERDICT = "The quality check was cut off before a verdict, so this image was not kept.";
 const ROTTEN_FOOD = "The food looks rotten, spoiled, moldy, or unappetizingly decayed.";
-const GEMINI_CONFIRM_MODEL = "google/gemini-3.8-flash";
 const HAND_OR_PERSON = /\b(hand|hands|person|people|human|finger|fingers|palm|body)\b/i;
+
+/** Do not shrink a generated frame below this edge. Larger files are fit inside it. */
+export const QA_MAX_EDGE = 1536;
+
+export const JUDGE_PRIMARY = "google/gemini-3.8-flash";
+export const JUDGE_SECOND = "qwen/qwen3-vl-235b-a22b-instruct";
+export const JUDGE_TIEBREAK = ["openai/gpt-5.4-mini", "openai/gpt-5.6-luna", "anthropic/claude-haiku-5.5"] as const;
+
+const JUDGE_ONE = [JUDGE_PRIMARY, "openai/gpt-5.4-mini", "openai/gpt-5.6-luna", "anthropic/claude-haiku-5.5"] as const;
+const JUDGE_TWO = [JUDGE_SECOND, "openai/gpt-5.6-luna", "anthropic/claude-haiku-5.5", JUDGE_PRIMARY] as const;
+
+const REAL_DEFECTS = new Set([
+  "anatomy",
+  "hands",
+  "hand",
+  "floating",
+  "gravity",
+  "sospesi",
+  "integrity",
+  "style_mismatch",
+  "style",
+  "medium",
+  "people",
+  "person",
+]);
+
+export function qaEdge(longSide: number): number {
+  if (!Number.isFinite(longSide) || longSide < 1) return QA_MAX_EDGE;
+  return longSide > QA_MAX_EDGE ? QA_MAX_EDGE : Math.round(longSide);
+}
+
+/** Two agreeing votes win. A split takes the third vote, then a 2-of-3 majority. */
+export function juryVerdict(
+  first: "keep" | "reject",
+  second: "keep" | "reject",
+  tiebreak?: "keep" | "reject" | null,
+): "keep" | "reject" {
+  if (first === second) return first;
+  if (tiebreak === "keep" || tiebreak === "reject") {
+    const keeps = [first, second, tiebreak].filter((vote) => vote === "keep").length;
+    return keeps >= 2 ? "keep" : "reject";
+  }
+  return "reject";
+}
 
 export type ReviewContext = {
   style?: VisualStyle | string;
@@ -90,7 +134,23 @@ export function verdictWasCut(text: string): boolean {
   return true;
 }
 
-export function holisticInspectorPrompt(creative: CreativeControls, scene?: string): string {
+function foodHint(context?: { baseSubject?: string; notes?: readonly string[] } | string): string {
+  if (!context) return "";
+  if (typeof context === "string") return context;
+  return `${context.baseSubject ?? ""} ${(context.notes ?? []).join(" ")}`;
+}
+
+function categoryLine(context?: { baseSubject?: string; notes?: readonly string[] } | string): string {
+  if (!context || typeof context === "string") return "";
+  const subject = (context.baseSubject ?? "").trim();
+  return subject ? `Category subject: ${subject}. The image must visibly depict this subject.` : "";
+}
+
+/** Prompt-blind inspector. A string argument is used only to decide the food rule and is never printed. */
+export function holisticInspectorPrompt(
+  creative: CreativeControls,
+  context?: { baseSubject?: string; notes?: readonly string[] } | string,
+): string {
   const styleLine =
     creative.visualStyle === "illustration"
       ? `Requested style is illustration (Illustration / Vector). The image MUST be a 2D illustration, vector, or stylized graphic artwork. If the image is a realistic or live-action photograph, MUST REJECT with "${STYLE_ILLUSTRATION}"`
@@ -101,16 +161,18 @@ export function holisticInspectorPrompt(creative: CreativeControls, scene?: stri
     creative.people === "none"
       ? `People is none (No People). Animal paws, fur, fabric folds, shadows, leaves, food shapes, and cutlery handles or tines are NOT human hands or people. Only reject for people or anatomy when an unmistakable human body part or human hand is clearly visible. If an unmistakable human, face, body part, bare hand, or gloved hand is clearly visible, MUST REJECT with "${PEOPLE_NONE}"`
       : "People may appear. Animal paws, fur, fabric folds, shadows, leaves, food shapes, and cutlery handles or tines are NOT human hands or people. Only reject for people or anatomy when an unmistakable human body part or human hand is clearly visible. Normal gloves or mittens with a coherent hand shape are not a defect.";
-  const intended = (scene ?? "").replace(/\s+/g, " ").trim().slice(0, 700);
-  const foodLine = foodMustStayFresh(intended)
+  const hinted = foodHint(context);
+  const foodLine = foodMustStayFresh(hinted)
     ? `5. Food freshness. Food, drinks, produce, and culinary scenes must look ${FRESH_FOOD_LINE}. If food looks rotten, moldy, spoiled, or unappetizingly decayed, MUST REJECT with "${ROTTEN_FOOD}"`
     : "";
-  return `You are a senior Adobe Stock and Shutterstock inspector. Look at the entire image at a glance. Return JSON only, keys in this order: {"keep": false, "defect": "style_mismatch", "reason": "One complete English sentence (10-22 words) explaining the exact visible defect."}
-keep is true only when every rule below passes. defect is one of: none, anatomy, floating, integrity, style_mismatch, people, other.
+  const subjectLine = categoryLine(context);
+  return `You are a senior Adobe Stock and Shutterstock inspector. Carefully inspect every visible hand, face, object, and utensil. Return JSON only with keys in this order: {"keep": boolean, "defect": "none" | "anatomy" | "floating" | "integrity" | "style_mismatch" | "people" | "other", "reason": "One complete English sentence (10-22 words)."}
+keep is true only when every rule below passes.
 reason is one complete English sentence of 10 to 22 words. Never stop mid-sentence.
+You do not receive the generation prompt. Do not invent one.
 
-1. Whole-image visual and physical plausibility. Reject an obvious AI hallucination or defect visible at normal viewing size.
-Human anatomy: mutated hands, extra or missing or fused or broken fingers, warped faces, extra limbs, impossible joints. Animal paws, fur, fabric folds, shadows, leaves, food shapes, and cutlery handles or tines are NOT human hands or people. Only reject for people or anatomy when an unmistakable human body part or human hand is clearly visible. Normal gloves or mittens with a coherent hand shape are NOT a defect when people are allowed.
+1. Whole-image visual and physical plausibility. Carefully inspect every visible hand, face, object, and utensil.
+Human anatomy: mutated hands, warped faces, extra limbs, impossible joints. A hand holding a cup, handle, pan, utensil, or viewed from the side naturally shows only 3 or 4 visible fingers because the thumb or other fingers are occluded behind the object. Natural perspective occlusion with normal finger joints is a PERFECT hand — KEEP IT (keep: true). Do NOT reject a normal grip as "missing fingers". MUST REJECT true AI hand deformities: 6 or more fingers on one hand, two thumbs on one hand, fingers fused or melting into each other or into the object, backward-bending or broken joints, extra floating hands or limbs. Animal paws, fur, fabric folds, shadows, leaves, food shapes, and cutlery handles or tines are NOT human hands or people. Only reject for people or anatomy when an unmistakable human body part or human hand is clearly visible. Normal gloves or mittens with a coherent hand shape are NOT a defect when people are allowed.
 Gravity and physical support: any solid object (cookie, cup, plate, tool, fruit, prop) floating in mid-air with nothing physically supporting its weight from underneath must be rejected. A brush, spoon, stick, or utensil touching an object only from above or the side does NOT support its weight. If there is no hand gripping it and no plate, table, or surface underneath it, even in front of a beard or clothing, it is floating and MUST be rejected.
 Object integrity and text: objects melting or fusing into each other, tools or instruments with broken geometry, or unreadable gibberish pseudo-text or watermarks. Inspect cutlery, utensils, tools, and vessels from end to end. MUST REJECT any object with duplicated or mirrored functional ends or a missing handle: a fork with prongs or tines on both ends (two toothed ends and no handle), a spoon with bowls on both ends, a knife with blades on both ends, a brush or pen with tips on both ends, or a cup or mug with malformed or merged double handles.
 
@@ -119,11 +181,31 @@ ${styleLine}
 
 3. Mandatory people rule (People).
 ${peopleLine}
+${subjectLine}
 
 4. Respect quirky, creative, and ironic concepts.
-Intended scene: ${intended || "the requested commercial concept"}.
-Unconventional, humorous, ironic, or paradoxical concepts requested by the prompt (e.g. Santa on a motorcycle, Santa on a tropical beach, stressed/burned-out character, Santa having a drink or smoking, unexpected job/setting mashups) are 100% intentional commercial/conceptual stock ideas. NEVER reject an image because its scenario is quirky or out of season — only judge visual/physical execution, medium match, and the people rule.
+Unconventional, humorous, ironic, or paradoxical concepts are 100% intentional commercial stock ideas. NEVER reject an image because its scenario is quirky or out of season — only judge visual and physical execution, medium match, and the people rule.
 ${foodLine}`.replace(/\n{3,}/g, "\n").trim();
+}
+
+/** User text for the judge. Visual style, people, and the short category only. */
+export function inspectorUserText(input: {
+  visualStyle: string;
+  people: string;
+  baseSubject?: string;
+  notes?: readonly string[];
+}): string {
+  const style =
+    input.visualStyle === "illustration" ? "illustration" : input.visualStyle === "render3d" ? "render3d" : "photo";
+  const people = input.people === "none" || input.people === "no_people" ? "none" : "allowed";
+  const lines = [`Requested Visual Style: ${style}.`, `Requested People rule: ${people}.`];
+  const base = (input.baseSubject ?? "").trim();
+  if (base) lines.push(`Category subject: ${base}.`);
+  if (foodMustStayFresh(`${base} ${(input.notes ?? []).join(" ")}`)) {
+    lines.push(`Food must look ${FRESH_FOOD_LINE}.`);
+  }
+  lines.push("Carefully inspect every visible hand, face, object, and utensil.");
+  return lines.join(" ");
 }
 
 export type PeopleVerdict = {
@@ -356,7 +438,10 @@ function decide(
   }
   if (verdict !== "reject") return null;
   if (isParserMiss(reason) && !options?.schemaKeep) return null;
-  if (UNSURE.test(reason) && !isDanglingReason(reason)) return { verdict: "keep", reason: CLEAR_KEEP_REASON };
+  const namedDefect = REAL_DEFECTS.has((options?.defect ?? "").trim().toLowerCase());
+  if (UNSURE.test(reason) && !isDanglingReason(reason) && !namedDefect) {
+    return { verdict: "keep", reason: CLEAR_KEEP_REASON };
+  }
   const customer = plainCustomerReason(reason) ?? englishDefect(reason) ?? englishDefect(fullText);
   if (customer && !isDanglingReason(customer) && !isParserMiss(customer)) {
     return { verdict: "reject", reason: customer };
@@ -378,7 +463,7 @@ function booleanKeep(record: Record<string, unknown> | null): "keep" | "reject" 
 /**
  * Reads a loose culling answer. Returns null when there is no clear keep
  * and no reject with a plain English reason. Parser text is never returned.
- * Doubt is a keep, not a reject.
+ * Doubt without a named defect is a keep. A named defect stays a reject.
  */
 export function interpretReview(text: string, context?: ReviewContext): ReviewResult | null {
   const source = text.replace(/[“”]/g, '"').replace(/[‘’]/g, "'").trim();
@@ -435,26 +520,34 @@ export function settleReview(text: string, context?: ReviewContext): ReviewResul
   return KEPT;
 }
 
+async function nativeQaJpeg(jpeg: Buffer): Promise<Buffer> {
+  const meta = await sharp(jpeg, { failOn: "none" }).metadata();
+  const long = Math.max(meta.width ?? 0, meta.height ?? 0);
+  if (long > 0 && long <= QA_MAX_EDGE && meta.format === "jpeg") return jpeg;
+  const edge = qaEdge(long || QA_MAX_EDGE);
+  return sharp(jpeg, { failOn: "none" })
+    .resize({ width: edge, height: edge, fit: "inside", withoutEnlargement: true })
+    .jpeg({ quality: 92 })
+    .toBuffer();
+}
+
 export async function reviewImage(
   jpeg: Buffer,
   brief: Brief,
   creativeInput?: Parameters<typeof parseCreative>[0],
-  scene?: string,
+  _scene?: string,
 ): Promise<ReviewResult> {
-  const preview = await sharp(jpeg, { failOn: "none" })
-    .resize({ width: 1400, height: 1400, fit: "inside", withoutEnlargement: false })
-    .jpeg({ quality: 88 })
-    .toBuffer();
+  const preview = await nativeQaJpeg(jpeg);
   const creative: CreativeControls = parseCreative(creativeInput);
-  const models = cullChainFor(creative.people);
-  const context: ReviewContext = { style: creative.visualStyle, scene };
-  const user = [
-    `Requested theme: ${brief.themeEn || brief.themeIt}.`,
-    scene ? `Intended scene: ${scene}` : "",
-    "Judge only visual and physical execution, the medium match, and the people rule.",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const baseSubject = categorySubject(brief);
+  const context: ReviewContext = { style: creative.visualStyle };
+  const judgeContext = { baseSubject, notes: brief.notes };
+  const user = inspectorUserText({
+    visualStyle: creative.visualStyle,
+    people: creative.people,
+    baseSubject,
+    notes: brief.notes,
+  });
   const content = [
     { type: "text" as const, text: user },
     {
@@ -462,55 +555,61 @@ export async function reviewImage(
       image_url: { url: `data:image/jpeg;base64,${preview.toString("base64")}`, detail: "high" as const },
     },
   ];
-
-  const system = holisticInspectorPrompt(creative, scene);
+  const system = holisticInspectorPrompt(creative, judgeContext);
   const ask = (model: string) =>
     chatTextFailover({
       models: [model],
       system,
       temperature: 0,
-      maxTokens: 1000,
-      reasoning: { effort: "low", exclude: true },
-      timeoutMs: 45_000,
+      maxTokens: 2500,
+      reasoning: { effort: "medium", exclude: true },
+      timeoutMs: 60_000,
       user: content,
     });
 
-  let lastCut = "";
-  try {
+  const vote = async (models: readonly string[]): Promise<ReviewResult | "cut" | null> => {
+    let cut = "";
     for (const model of models) {
       try {
         const text = await ask(model);
         if (verdictWasCut(text)) {
-          lastCut = text;
+          cut = text;
           continue;
         }
-        const settled = settleReview(text, context);
-        const raw = rawPeopleVerdict(text);
-        if (
-          model === CULL_MODEL_PREFERRED &&
-          settled.verdict === "reject" &&
-          raw &&
-          needsPeopleConfirmation(creative.people, raw)
-        ) {
-          try {
-            const geminiText = await ask(GEMINI_CONFIRM_MODEL);
-            if (!verdictWasCut(geminiText)) {
-              return resolveNoPeopleConfirmation(settled, settleReview(geminiText, context));
-            }
-          } catch (error) {
-            if (isOpenRouterCreditError(error)) throw error;
-          }
-          return settled;
-        }
-        return settled;
+        return settleReview(text, context);
       } catch (error) {
         if (isOpenRouterCreditError(error)) throw error;
       }
     }
+    return cut ? "cut" : null;
+  };
+
+  const verdictOf = (result: ReviewResult | "cut" | null): "keep" | "reject" | null => {
+    if (!result || result === "cut") return null;
+    return result.verdict;
+  };
+
+  try {
+    const [left, right] = await Promise.all([vote(JUDGE_ONE), vote(JUDGE_TWO)]);
+    const first = verdictOf(left);
+    const second = verdictOf(right);
+    if (first && second) {
+      if (first === second) return first === "keep" ? (left as ReviewResult) : (left as ReviewResult);
+      const third = await vote(JUDGE_TIEBREAK);
+      const tie = verdictOf(third);
+      if (tie) {
+        const winner = juryVerdict(first, second, tie);
+        const pool = [left, right, third].filter((item): item is ReviewResult => Boolean(item) && item !== "cut");
+        return pool.find((item) => item.verdict === winner) ?? (winner === "keep" ? KEPT : pool[0] ?? KEPT);
+      }
+      return KEPT;
+    }
+    if (left && left !== "cut") return left;
+    if (right && right !== "cut") return right;
+    if (left === "cut" || right === "cut") return { verdict: "reject", reason: CUT_VERDICT, defects: [] };
   } catch (error) {
     if (isOpenRouterCreditError(error)) throw error;
     return KEPT;
   }
-  if (lastCut) return settleReview(lastCut, context);
   return KEPT;
 }

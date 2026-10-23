@@ -132,6 +132,7 @@ export function stockBrief(input: {
   centralCopyspace: false;
   noText: true;
   notes: string[];
+  baseSubject: string;
 } {
   const subject = lottoSubject(input.themeIt, input.customPrompt);
   const known = STOCK_THEMES.find((theme) => theme.it === input.themeIt);
@@ -143,9 +144,16 @@ export function stockBrief(input: {
   const customText = input.customPrompt.trim();
   const direction = customText;
   const nonPhoto = visualStyle === "illustration" || visualStyle === "render3d";
+  const baseSubject = input.themeIt === CUSTOM_THEME ? "" : known?.en || subject;
+  const themeEn =
+    input.themeIt === CUSTOM_THEME
+      ? subject
+      : customText
+        ? `${baseSubject} — ${customText}`
+        : baseSubject;
   return {
     themeIt: subject,
-    themeEn: input.themeIt === CUSTOM_THEME ? subject : customText || known?.en || subject,
+    themeEn,
     photoCount: nonPhoto ? 0 : input.targetCount,
     illustrationCount: nonPhoto ? input.targetCount : 0,
     ratios: [{ ratio: input.ratio, count: input.targetCount }],
@@ -153,10 +161,35 @@ export function stockBrief(input: {
     centralCopyspace: false,
     noText: true,
     notes: direction ? [direction] : [],
+    baseSubject,
   };
 }
 
-/** Custom prompt that must stay the subject of every scene. Empty for a plain catalog theme. */
-export function coreSubject(brief: { notes: readonly string[] }): string {
-  return brief.notes.map((note) => note.trim()).filter(Boolean).join(" ").trim();
+/**
+ * Subject and role that every scene must keep.
+ * A catalog theme plus a custom prompt stays combined, for example "a cat — chef".
+ * Empty for a plain catalog theme.
+ */
+export function coreSubject(brief: { notes: readonly string[]; themeEn?: string }): string {
+  const notes = brief.notes.map((note) => note.trim()).filter(Boolean).join(" ").trim();
+  const themeEn = (brief.themeEn ?? "").trim();
+  if (!notes) return "";
+  if (!themeEn || themeEn.toLowerCase() === notes.toLowerCase()) return notes;
+  if (themeEn.toLowerCase().includes(notes.toLowerCase())) return themeEn;
+  return `${themeEn} — ${notes}`;
+}
+
+/** Short category subject for the judge. Never the generation prompt. */
+export function categorySubject(brief: {
+  baseSubject?: string;
+  themeEn?: string;
+  notes?: readonly string[];
+}): string {
+  if (typeof brief.baseSubject === "string") return brief.baseSubject.trim();
+  const theme = (brief.themeEn ?? "").trim();
+  const notes = (brief.notes ?? []).map((note) => note.trim()).filter(Boolean).join(" ");
+  if (!notes) return theme;
+  const parts = theme.split(/\s+[—–-]\s+/);
+  if (parts.length > 1) return parts[0]?.trim() ?? "";
+  return "";
 }

@@ -48,7 +48,7 @@ import {
   photoKeyworderAuthFailure,
   shapeKeywords,
 } from "../src/lib/photokeyworder";
-import { holisticInspectorPrompt, interpretReview, needsPeopleConfirmation, resolveNoPeopleConfirmation, settleReview } from "../src/lib/qa";
+import { holisticInspectorPrompt, inspectorUserText, interpretReview, juryVerdict, needsPeopleConfirmation, qaEdge, resolveNoPeopleConfirmation, settleReview } from "../src/lib/qa";
 import { beginUpscale, currentUpscale, endUpscale } from "../src/lib/upscale-progress";
 import { generationBlocker, keywordBlocker } from "../src/lib/preflight";
 import { redactSecrets } from "../src/lib/redact";
@@ -59,9 +59,11 @@ import {
   PROMPT_REJECT_LIMIT,
   UPSCALE_LANES,
   USER_STOP_MESSAGE,
+  clampGenerationLanes,
   conceptCursor,
   generationWidth,
   nextUpscaleLanes,
+  waveSize,
   selectGenerationSlots,
 } from "../src/lib/runner";
 import {
@@ -71,11 +73,11 @@ import {
   updateLocalSettings,
 } from "../src/lib/settings";
 import { simulateImage } from "../src/lib/simulate";
-import { parseCreative } from "../src/lib/creative";
-import { clearSceneMemory, DIRECT_VARIETY, rememberedScenes, rememberScenes, scenePlannerSystem, sceneTemperature } from "../src/lib/scene-plan";
+import { ILLUSTRATION_LOCK, parseCreative, stripPhotoLanguage } from "../src/lib/creative";
+import { clearSceneMemory, DIRECT_VARIETY, interleaveScenes, rememberedScenes, rememberScenes, SCENE_WRITER_MODELS, scenePlannerSystem, sceneTemperature } from "../src/lib/scene-plan";
 import { DESTINATION_REQUIRED } from "../src/lib/user-messages";
-import { CUSTOM_THEME, lottoSubject, stockBrief, themeChoices, wantsIllustration } from "../src/lib/themes";
-import { assembleThemeScenes, scenesForTheme, twistShare } from "../src/lib/theme-scenes";
+import { categorySubject, coreSubject, CUSTOM_THEME, lottoSubject, stockBrief, themeChoices, wantsIllustration } from "../src/lib/themes";
+import { assembleThemeScenes, enforceSubject, scenesForTheme, twistShare } from "../src/lib/theme-scenes";
 import { writeStockMetadata } from "../src/lib/metadata";
 import {
   DOWNLOAD_NEEDS_UPSCALE,
@@ -429,6 +431,7 @@ const progress = batchProgress(
     copySpace: "auto",
     outputFolder: "D:\\Stock\\Christmas",
     upscaleEnabled: true,
+    cullingMode: "auto",
     pipelineStage: "export",
     createdAt: "",
     updatedAt: "",
@@ -517,7 +520,10 @@ const chefBrief = stockBrief({
   targetCount: 6,
   ratio: "3:2",
 });
-assert.equal(chefBrief.themeEn, "chef cat");
+assert.equal(chefBrief.themeEn, "a cat — chef cat");
+assert.match(chefBrief.themeEn, /\bcat\b/i);
+assert.match(chefBrief.themeEn, /\bchef\b/i);
+assert.equal(coreSubject(chefBrief), "a cat — chef cat");
 const chefPlan = buildPlan({
   brief: chefBrief,
   modelId: DEFAULT_MODEL_ID,
@@ -543,6 +549,65 @@ const swapped = assembleThemeScenes({
 });
 assert.equal(swapped.some((scene) => /\bbiker\b/i.test(scene)), false);
 assert.equal(swapped.every((scene) => /chef cat/i.test(scene)), true);
+const catChef = stockBrief({
+  themeIt: "Cat",
+  customPrompt: "chef",
+  targetCount: 4,
+  ratio: "3:2",
+});
+assert.equal(catChef.themeEn, "a cat — chef");
+assert.equal(catChef.baseSubject, "a cat");
+assert.equal(coreSubject(catChef), "a cat — chef");
+assert.equal(categorySubject(catChef), "a cat");
+assert.equal(categorySubject({ themeEn: "a long custom prompt about rockets", notes: ["a long custom prompt about rockets"] }), "");
+const catChefPlan = buildPlan({
+  brief: catChef,
+  modelId: DEFAULT_MODEL_ID,
+  safetyCap: 4,
+  variety: 1,
+  creative: parseCreative({ visualStyle: "photo", lighting: "auto", people: "auto" }),
+});
+assert.equal(catChefPlan.length, 4);
+for (const slot of catChefPlan) {
+  assert.match(slot.prompt, /\bcat\b/i);
+  assert.match(slot.prompt, /\bchef\b/i);
+}
+const plate = enforceSubject("Salmon searing in a pan beside a sushi platter", "a cat — chef");
+assert.match(plate, /\bcat\b/i);
+assert.match(plate, /\bchef\b/i);
+assert.match(plate, /visibly cooking/i);
+const catChefPlanner = scenePlannerSystem(0.7, parseCreative({ visualStyle: "photo" }), "a cat — chef");
+assert.match(catChefPlanner, /a cat — chef/);
+assert.match(catChefPlanner, /visibly present in every scene as the chef/i);
+assert.equal(/sushi chef/i.test(catChefPlanner), false);
+const cleanedPhotoWords = stripPhotoLanguage(
+  "A photorealistic photograph shot on a DSLR camera lens with bokeh, depth of field, DOF, natural light, skin pores, and cinematic lighting.",
+);
+assert.equal(
+  /\b(photo|photograph|photorealistic|camera|lens|bokeh|depth of field|DOF|DSLR|natural light|skin pores|cinematic lighting)\b/i.test(cleanedPhotoWords),
+  false,
+);
+const illustratedLeak = buildPlan({
+  brief: stockBrief({ themeIt: "Cat", customPrompt: "", targetCount: 1, ratio: "1:1", visualStyle: "illustration" }),
+  modelId: DEFAULT_MODEL_ID,
+  safetyCap: 1,
+  variety: 1,
+  scenes: ["A photorealistic DSLR photograph of a cat with bokeh, a camera lens, natural light, skin pores, and cinematic lighting."],
+  creative: parseCreative({ visualStyle: "illustration", people: "auto" }),
+});
+const leakPrompt = illustratedLeak[0]?.prompt ?? "";
+assert.equal(leakPrompt.startsWith(ILLUSTRATION_LOCK), true);
+assert.equal(leakPrompt.endsWith(ILLUSTRATION_LOCK), true);
+const leakMiddle = leakPrompt.slice(ILLUSTRATION_LOCK.length, leakPrompt.length - ILLUSTRATION_LOCK.length);
+assert.equal(
+  /\b(photo|photograph|photorealistic|camera|lens|bokeh|DSLR|cinematic lighting|natural light|skin pores|depth of field)\b/i.test(leakMiddle),
+  false,
+);
+assert.deepEqual(interleaveScenes([["one", "three"], ["two", "four"]]), ["one", "two", "three", "four"]);
+assert.deepEqual(
+  [...SCENE_WRITER_MODELS],
+  ["google/gemini-3.8-flash", "openai/gpt-5.6-luna", "qwen/qwen3-vl-235b-a22b-instruct", "openai/gpt-5.4-mini"],
+);
 rememberScenes("chef cat", ["chef cat flambéing a pan in a bright kitchen"]);
 assert.equal(rememberedScenes("chef cat").some((scene) => /flambéing|flambeing/i.test(scene)), true);
 clearSceneMemory();
@@ -605,7 +670,13 @@ assert.match(inspector, /does NOT support its weight/);
 assert.match(inspector, /The image is a realistic photograph instead of the requested illustration/);
 assert.match(inspector, /Visible person or hand in a No People batch/);
 assert.match(inspector, /NEVER reject an image because its scenario is quirky/);
-assert.match(inspector, /Santa on a motorcycle/);
+assert.equal(inspector.includes("Santa on a motorcycle"), false);
+assert.equal(inspector.includes("Intended scene"), false);
+assert.equal(/at a glance/i.test(inspector), false);
+assert.equal(/normal viewing size/i.test(inspector), false);
+assert.match(inspector, /Natural perspective occlusion with normal finger joints is a PERFECT hand/);
+assert.match(inspector, /"keep": boolean/);
+assert.match(inspector, /Carefully inspect every visible hand, face, object, and utensil/);
 assert.match(inspector, /tines on both ends/);
 assert.match(inspector, /Animal paws, fur, fabric folds, shadows, leaves, food shapes, and cutlery handles or tines are NOT human hands or people/);
 assert.equal(inspector.includes("HAND & FINGER ANATOMY INSPECTION"), false);
@@ -615,6 +686,7 @@ const foodInspector = holisticInspectorPrompt(
 );
 assert.match(foodInspector, /fresh, healthy, appetizing food — never rotten, spoiled, moldy, or wilted/);
 assert.match(foodInspector, /rotten, moldy, spoiled, or unappetizingly decayed/);
+assert.equal(foodInspector.includes("A bowl of fresh pasta"), false);
 const rottenInspector = holisticInspectorPrompt(
   { visualStyle: "photo", lighting: "dramatic", framing: "auto", people: "none", copySpace: "auto" },
   "A still life of rotten moldy fruit",
@@ -625,6 +697,29 @@ const doubleFork = interpretReview(
 );
 assert.equal(doubleFork?.verdict, "reject");
 assert.match(doubleFork?.reason ?? "", /tines on both ends/i);
+const hedgedAnatomy = interpretReview(
+  '{"keep":false,"defect":"anatomy","reason":"The hand possibly has six fingers fused together."}',
+);
+assert.equal(hedgedAnatomy?.verdict, "reject");
+assert.equal(juryVerdict("keep", "keep"), "keep");
+assert.equal(juryVerdict("reject", "reject"), "reject");
+assert.equal(juryVerdict("keep", "reject", "keep"), "keep");
+assert.equal(juryVerdict("keep", "reject", "reject"), "reject");
+assert.equal(juryVerdict("reject", "keep", "reject"), "reject");
+assert.equal(qaEdge(1500), 1500);
+assert.equal(qaEdge(1536), 1536);
+assert.equal(qaEdge(4000), 1536);
+const blindUser = inspectorUserText({
+  visualStyle: "illustration",
+  people: "none",
+  baseSubject: "a cat",
+  notes: ["chef"],
+});
+assert.match(blindUser, /Requested Visual Style: illustration/);
+assert.match(blindUser, /Requested People rule: none/);
+assert.match(blindUser, /Category subject: a cat/);
+assert.equal(blindUser.includes("Intended scene"), false);
+assert.equal(/salmon|sushi platter/i.test(blindUser), false);
 const lunaHand = interpretReview(
   '{"keep":false,"defect":"people","reason":"A human hand is clearly visible beside the paw."}',
 );
@@ -707,8 +802,15 @@ assert.equal(conceptCursor([0, 4]), 2);
 assert.equal(PROMPT_REJECT_LIMIT, 2);
 assert.equal(UPSCALE_LANES, 2);
 assert.equal(generationWidth({ lanes: 2, attemptCount: 0, safetyCap: 10, remainingNeeded: 8 }), 2);
-assert.equal(generationWidth({ lanes: 4, attemptCount: 0, safetyCap: 10, remainingNeeded: 2 }), 2);
+assert.equal(generationWidth({ lanes: 4, attemptCount: 0, safetyCap: 10, remainingNeeded: 2 }), 1);
 assert.equal(generationWidth({ lanes: 4, attemptCount: 0, safetyCap: 10, remainingNeeded: 1 }), 1);
+assert.equal(generationWidth({ lanes: 10, attemptCount: 0, safetyCap: 60, remainingNeeded: 3 }), 3);
+assert.equal(generationWidth({ lanes: 10, attemptCount: 0, safetyCap: 60, remainingNeeded: 20 }), 10);
+assert.equal(waveSize(10, 3), 3);
+assert.equal(waveSize(10, 2), 1);
+assert.equal(clampGenerationLanes(10), 10);
+assert.equal(clampGenerationLanes(8), 8);
+assert.equal(clampGenerationLanes(7), 2);
 assert.equal(generationWidth({ lanes: 4, attemptCount: 9, safetyCap: 10, remainingNeeded: 5 }), 1);
 assert.equal(generationWidth({ lanes: 2, attemptCount: 10, safetyCap: 10, remainingNeeded: 4 }), 0);
 const parallel = selectGenerationSlots({ plan: pourPlan, images: [], width: 4 });
@@ -939,7 +1041,7 @@ async function main() {
   assert.equal(imageProviders()[0]?.id, "openrouter");
   assert.equal(imageProviders()[0]?.secretField, "openrouter");
   assert.equal(imageProviders()[0]?.models.length, 8);
-  assert.deepEqual(readLocalSettings(), { outputFolder: null, compoundKeywords: false, upscaleEnabled: true });
+  assert.deepEqual(readLocalSettings(), { outputFolder: null, compoundKeywords: false, upscaleEnabled: true, cullingMode: "auto" });
   const exportDir = fs.mkdtempSync(path.join(os.tmpdir(), "lotto-export-"));
   const savedSettings = updateLocalSettings({ outputFolder: exportDir, compoundKeywords: false });
   assert.equal(savedSettings.outputFolder, path.resolve(exportDir));
@@ -951,6 +1053,8 @@ async function main() {
   const upscaleOff = updateLocalSettings({ upscaleEnabled: false });
   assert.equal(upscaleOff.upscaleEnabled, false);
   assert.equal(updateLocalSettings({ upscaleEnabled: true }).upscaleEnabled, true);
+  assert.equal(updateLocalSettings({ cullingMode: "manual" }).cullingMode, "manual");
+  assert.equal(updateLocalSettings({ cullingMode: "auto" }).cullingMode, "auto");
   const gone = path.join(exportDir, "missing-folder");
   fs.writeFileSync(
     path.join(dir, "settings.json"),
@@ -1054,6 +1158,24 @@ async function main() {
     generationLanes: 3,
   });
   assert.equal(getJobRow("job-lanes-odd")?.generation_lanes, 2);
+  assert.equal(toJobView(getJobRow("job-lanes-odd")!).cullingMode, "auto");
+  createJob({
+    id: "job-manual",
+    orderText: "manual review",
+    targetCount: 20,
+    brief: christmas,
+    modelId: DEFAULT_MODEL_ID,
+    autoKeyword: true,
+    safetyCap: 60,
+    simulation: false,
+    plan: plan.slice(0, 1),
+    longSide: 1500,
+    generationLanes: 10,
+    cullingMode: "manual",
+  });
+  assert.equal(getJobRow("job-manual")?.generation_lanes, 10);
+  assert.equal(getJobRow("job-manual")?.culling_mode, "manual");
+  assert.equal(toJobView(getJobRow("job-manual")!).cullingMode, "manual");
   assert.equal(getJobRow("job-lanes-odd")?.model_id, "modello-sparito");
   const imageId = "img-agency";
   insertImage({

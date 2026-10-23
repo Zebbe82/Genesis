@@ -160,6 +160,29 @@ export const ILLUSTRATION_LOCK =
 export const RENDER3D_LOCK =
   "3D stylized studio render, modeled 3D geometry, soft subsurface clay/studio shading — 3D render only, NOT a real-world photograph.";
 
+const PHOTO_LANGUAGE: { pattern: RegExp; replacement: string }[] = [
+  { pattern: /\bphotorealistic\b/gi, replacement: "stylized" },
+  { pattern: /\bphotographs?\b/gi, replacement: "artwork" },
+  { pattern: /\bphotographic\b/gi, replacement: "illustrated" },
+  { pattern: /\bphotos?\b/gi, replacement: "artwork" },
+  { pattern: /\bdepth of field\b/gi, replacement: "even focus" },
+  { pattern: /\bDOFs?\b/gi, replacement: "" },
+  { pattern: /\bbokeh\b/gi, replacement: "" },
+  { pattern: /\bDSLRs?\b/gi, replacement: "" },
+  { pattern: /\bcinematic lighting\b/gi, replacement: "graphic contrast" },
+  { pattern: /\bnatural light\b/gi, replacement: "even color" },
+  { pattern: /\bskin pores\b/gi, replacement: "" },
+  { pattern: /\bcameras?\b/gi, replacement: "" },
+  { pattern: /\blens(?:es)?\b/gi, replacement: "" },
+];
+
+/** Removes photographic wording from an illustration or 3D scene sentence. */
+export function stripPhotoLanguage(text: string): string {
+  let next = text;
+  for (const rule of PHOTO_LANGUAGE) next = next.replace(rule.pattern, rule.replacement);
+  return next.replace(/\s{2,}/g, " ").replace(/\s+([,.])/g, "$1").trim();
+}
+
 export function styleLead(style: VisualStyle): string {
   if (style === "illustration") return ILLUSTRATION_LOCK;
   if (style === "render3d") return RENDER3D_LOCK;

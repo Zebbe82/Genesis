@@ -70,7 +70,7 @@ function clientError(error: unknown, fallback: string): string {
 const PK_EMPTY = PHOTOKEYWORDER_CREDIT_MESSAGE;
 
 /** Choices on the form. Anything else stays at 2. */
-export const GENERATION_LANE_CHOICES = [1, 2, 4] as const;
+export const GENERATION_LANE_CHOICES = [1, 2, 4, 8, 10] as const;
 
 /** Two Nomos8k upscales. Never three. Drops to one after a GPU memory failure. */
 export const UPSCALE_LANES = 2;
@@ -104,9 +104,18 @@ export function conceptCursor(keptSlotIndexes: readonly number[]): number {
   return new Set(keptSlotIndexes.filter((index) => Number.isInteger(index))).size;
 }
 
-export function clampGenerationLanes(value: number): 1 | 2 | 4 {
-  if (value === 1 || value === 4) return value;
+export function clampGenerationLanes(value: number): 1 | 2 | 4 | 8 | 10 {
+  if (value === 1 || value === 4 || value === 8 || value === 10) return value;
   return 2;
+}
+
+/** Images to launch now. Close to the target, this drops to one at a time. */
+export function waveSize(concurrency: number, needed: number): number {
+  const lanes = clampGenerationLanes(concurrency);
+  const remaining = Math.floor(needed);
+  if (remaining < 1) return 0;
+  if (remaining <= 2) return 1;
+  return Math.min(lanes, remaining);
 }
 
 /** Never more than the chosen lanes, the images still needed, or the safety room. */
@@ -116,12 +125,11 @@ export function generationWidth(input: {
   safetyCap: number;
   remainingNeeded: number;
 }): number {
-  const lanes = clampGenerationLanes(input.lanes);
   if (!Number.isFinite(input.attemptCount) || !Number.isFinite(input.safetyCap)) return 0;
   const room = input.safetyCap - input.attemptCount;
   const needed = Math.floor(input.remainingNeeded);
   if (room < 1 || needed < 1) return 0;
-  return Math.min(lanes, room, needed);
+  return Math.min(waveSize(input.lanes, needed), room);
 }
 
 export function selectGenerationSlots(input: {
@@ -344,7 +352,11 @@ async function exportKeptFiles(jobId: string, upscaleEnabled: boolean): Promise<
   }
 }
 
-/** Step 2 then step 3. Generation must already be finished. */
+function manualCull(row: { culling_mode?: string | null }): boolean {
+  return row.culling_mode === "manual";
+}
+
+/** Step 2 then step 3. Generation must already be finished. Final JPEGs are written only after keywording. */
 async function deliverBatch(jobId: string): Promise<void> {
   if (batchDelivery.has(jobId)) return;
   batchDelivery.add(jobId);
@@ -431,8 +443,18 @@ async function extendPlan(row: JobRow): Promise<boolean> {
 }
 
 async function finishAfterGeneration(jobId: string, status: "done" | "stopped"): Promise<void> {
+  const row = getJobRow(jobId);
+  const stopped = status === "stopped" || jobStopped(jobId);
+  if (row && manualCull(row)) {
+    updateJob(jobId, {
+      status: stopped ? "stopped" : "done",
+      error: stopped ? USER_STOP_MESSAGE : null,
+      pipelineStage: "generate",
+    });
+    return;
+  }
   await deliverBatch(jobId);
-  if (status === "stopped" || jobStopped(jobId)) {
+  if (stopped) {
     updateJob(jobId, { status: "stopped", error: USER_STOP_MESSAGE, pipelineStage: "done" });
     return;
   }
@@ -527,7 +549,7 @@ async function runJob(jobId: string): Promise<void> {
       });
       return;
     }
-    if (!openRouterConfigured()) {
+    if (!manualCull(row) && !openRouterConfigured()) {
       updateJob(jobId, {
         status: "failed",
         error: "The OpenRouter API key is missing, so culling cannot run.",
@@ -609,6 +631,25 @@ async function runJob(jobId: string): Promise<void> {
       }
 
       try {
+        if (manualCull(row)) {
+          insertImage({
+            id: attempt.id,
+            jobId,
+            slotIndex: slot.index,
+            prompt: slot.prompt,
+            style: slot.style,
+            requestedRatio: slot.requestedRatio,
+            generateRatio: slot.generateRatio,
+            cropped: attempt.cropped,
+            fileRel: attempt.relative,
+            verdict: "keep",
+            verdictSource: "generation",
+            reason: "Ready for review.",
+            cullDefects: [],
+          });
+          batchHadSuccess = true;
+          continue;
+        }
         const review = await reviewImage(
           attempt.jpeg,
           brief,

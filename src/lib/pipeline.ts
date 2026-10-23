@@ -20,7 +20,17 @@ export function batchStepTitle(job: JobView): string {
     return job.upscaleEnabled === false ? "Step 3/3: Exporting JPEGs" : "Step 3/3: Bulk 4x Upscaling";
   }
   if (job.status === "stopped") return "Batch stopped by user";
-  if (job.status === "running") return "Step 1/3: Generating & Culling";
+  if (job.status === "running") {
+    return job.cullingMode === "manual" ? "Step 1/3: Generating for your review" : "Step 1/3: Generating & Culling";
+  }
+  if (
+    job.status === "done" &&
+    job.cullingMode === "manual" &&
+    job.pipelineStage === "generate" &&
+    job.keywordStatus !== "done"
+  ) {
+    return "Review kept images, then send them to PhotoKeyworder";
+  }
   if (job.status === "done") return "Batch complete";
   return "Step 1/3: Generating & Culling";
 }

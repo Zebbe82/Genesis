@@ -12,6 +12,7 @@ import {
   paletteLine,
   peopleClause,
   peopleSafeScene,
+  stripPhotoLanguage,
   styleLead,
   copyClause,
   type CreativeControls,
@@ -196,7 +197,11 @@ export function buildPlan(options: {
     const rawScene = options.directText
       ? options.directText
       : ((variety <= 0 ? scenes[0] : scenes[offset]) ?? `A scene about ${theme}`);
-    const scene = creative ? peopleSafeScene(rawScene, creative.people, bankTheme) : rawScene;
+    const illustrated = creative
+      ? creative.visualStyle === "illustration" || creative.visualStyle === "render3d"
+      : style === "illustration" || style === "render3d";
+    const safeScene = creative ? peopleSafeScene(rawScene, creative.people, bankTheme) : rawScene;
+    const scene = illustrated && !options.directText ? stripPhotoLanguage(safeScene) : safeScene;
     const subjectBlob = `${bankTheme} ${brief.notes.join(" ")} ${options.directText ?? ""} ${scene}`;
     const shot = creative ? creativeCamera(creative, index, subjectBlob) : null;
     const framing = shot ? shot.framing : pick(DEFAULT_FRAMINGS, index);
@@ -212,9 +217,6 @@ export function buildPlan(options: {
         ? ` Direction: ${direction}.`
         : "";
     const fresh = foodMustStayFresh(subjectBlob) ? ` ${FRESH_FOOD_LINE}.` : "";
-    const illustrated = creative
-      ? creative.visualStyle === "illustration" || creative.visualStyle === "render3d"
-      : style === "illustration" || style === "render3d";
     const styleLock = (creative?.visualStyle ?? style) === "render3d" ? RENDER3D_LOCK : ILLUSTRATION_LOCK;
     const peopleLine = creative ? `${peopleClause(creative.people)} ${copyClause(creative.copySpace)}` : "";
     const variable = illustrated

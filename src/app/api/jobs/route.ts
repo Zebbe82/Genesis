@@ -9,7 +9,7 @@ import { providerForModel } from "@/lib/providers";
 import { redactSecrets } from "@/lib/redact";
 import { clampLongSide } from "@/lib/ratios";
 import { clampGenerationLanes, kickJob } from "@/lib/runner";
-import { readLocalSettings } from "@/lib/settings";
+import { parseCullingMode, readLocalSettings } from "@/lib/settings";
 import { DESTINATION_REQUIRED } from "@/lib/user-messages";
 import type { Brief } from "@/lib/types";
 
@@ -37,6 +37,7 @@ function asBrief(value: unknown): Brief | null {
     centralCopyspace: Boolean(record.centralCopyspace),
     noText: record.noText !== false,
     notes: Array.isArray(record.notes) ? record.notes.map((note) => String(note)) : [],
+    baseSubject: typeof record.baseSubject === "string" ? record.baseSubject : undefined,
   };
 }
 
@@ -65,6 +66,7 @@ async function createBatch(request: Request) {
     people?: unknown;
     copySpace?: unknown;
     upscaleEnabled?: unknown;
+    cullingMode?: unknown;
   } | null;
 
   const orderText = body?.orderText?.trim() ?? "";
@@ -120,6 +122,7 @@ async function createBatch(request: Request) {
   const settings = readLocalSettings();
   const outputFolder = settings.outputFolder;
   const upscaleEnabled = typeof body?.upscaleEnabled === "boolean" ? body.upscaleEnabled : settings.upscaleEnabled;
+  const cullingMode = parseCullingMode(body?.cullingMode, settings.cullingMode);
   const id = crypto.randomUUID();
   createJob({
     id,
@@ -140,6 +143,7 @@ async function createBatch(request: Request) {
     copySpace: creative.copySpace,
     outputFolder,
     upscaleEnabled,
+    cullingMode,
   });
   kickJob(id);
   return Response.json({ id }, { status: 201 });
