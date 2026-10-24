@@ -113,6 +113,7 @@ export async function chatText(options: {
   timeoutMs?: number;
   maxTokens?: number;
   reasoning?: { enabled?: boolean; effort?: string; exclude?: boolean };
+  signal?: AbortSignal;
 }): Promise<string> {
   const body: Record<string, unknown> = {
     model: options.model ?? CHAT_MODEL,
@@ -125,11 +126,13 @@ export async function chatText(options: {
   if (options.maxTokens) body.max_tokens = options.maxTokens;
   if (options.reasoning) body.reasoning = options.reasoning;
 
+  const timeout = AbortSignal.timeout(options.timeoutMs ?? 90_000);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   const response = await fetch(`${API}/chat/completions`, {
     method: "POST",
     headers: headers(),
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(options.timeoutMs ?? 90_000),
+    signal,
   });
 
   if (!response.ok) {

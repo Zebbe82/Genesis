@@ -579,6 +579,7 @@ export async function reviewImage(
   brief: Brief,
   creativeInput?: Parameters<typeof parseCreative>[0],
   _scene?: string,
+  signal?: AbortSignal,
 ): Promise<ReviewResult> {
   const preview = await nativeQaJpeg(jpeg);
   const creative: CreativeControls = parseCreative(creativeInput);
@@ -610,6 +611,7 @@ export async function reviewImage(
       reasoning: { effort: "high", exclude: true },
       timeoutMs: 90_000,
       user: content,
+      signal,
     });
 
   // Gemini 4 Argon decides. The next model runs only when Argon errors or the reply is cut off.
@@ -625,10 +627,12 @@ export async function reviewImage(
         return settleReview(text, context);
       } catch (error) {
         if (isOpenRouterCreditError(error)) throw error;
+        if (error instanceof Error && error.name === "AbortError") throw error;
       }
     }
   } catch (error) {
     if (isOpenRouterCreditError(error)) throw error;
+    if (error instanceof Error && error.name === "AbortError") throw error;
     return KEPT;
   }
   if (cut) return { verdict: "reject", reason: CUT_VERDICT, defects: [] };

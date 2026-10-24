@@ -10,7 +10,7 @@ import { buildPlan, localAxes, promptForKeptCount } from "../src/lib/planner";
 import { engineFileRel, fitToRatio } from "../src/lib/crop";
 import { CULL_MODULES, cullChecklistPrompt } from "../src/lib/cull-checklist";
 import { CLEAR_KEEP_REASON, displayedReason, shownCullReason } from "../src/lib/cull-reason";
-import { createJob, getImageRow, getJobRow, healParserMisses, insertImage, saveImageAgency, toJobView } from "../src/lib/db";
+import { createJob, getImageRow, getJobRow, healParserMisses, insertImage, saveImageAgency, saveImageKeywords, settlePendingVerdict, toJobView, updateJob } from "../src/lib/db";
 import { imageProvider, imageProviders } from "../src/lib/providers";
 import {
   CULL_MODEL_FALLBACKS,
@@ -62,9 +62,15 @@ import {
   clampGenerationLanes,
   conceptCursor,
   generationWidth,
+  launchWidth,
   nextUpscaleLanes,
   waveSize,
   selectGenerationSlots,
+  QA_CONCURRENCY,
+  STOPPED_QA_REASON,
+  JUDGING_REASON,
+  requestStop,
+  applyImageOverride,
 } from "../src/lib/runner";
 import {
   agencyExportName,
@@ -812,12 +818,41 @@ assert.equal(conceptCursor([0, 4]), 2);
 assert.equal(PROMPT_REJECT_LIMIT, 2);
 assert.equal(UPSCALE_LANES, 2);
 assert.equal(generationWidth({ lanes: 2, attemptCount: 0, safetyCap: 10, remainingNeeded: 8 }), 2);
-assert.equal(generationWidth({ lanes: 4, attemptCount: 0, safetyCap: 10, remainingNeeded: 2 }), 1);
+assert.equal(generationWidth({ lanes: 4, attemptCount: 0, safetyCap: 10, remainingNeeded: 2 }), 2);
 assert.equal(generationWidth({ lanes: 4, attemptCount: 0, safetyCap: 10, remainingNeeded: 1 }), 1);
 assert.equal(generationWidth({ lanes: 10, attemptCount: 0, safetyCap: 60, remainingNeeded: 3 }), 3);
 assert.equal(generationWidth({ lanes: 10, attemptCount: 0, safetyCap: 60, remainingNeeded: 20 }), 10);
 assert.equal(waveSize(10, 3), 3);
-assert.equal(waveSize(10, 2), 1);
+assert.equal(waveSize(10, 2), 2);
+assert.equal(QA_CONCURRENCY, 10);
+assert.equal(
+  launchWidth({
+    lanes: 10,
+    keptCount: 0,
+    inFlightGenerations: 0,
+    inFlightQa: 0,
+    targetCount: 2,
+    attemptCount: 0,
+    safetyCap: 6,
+  }),
+  2,
+);
+assert.equal(
+  launchWidth({
+    lanes: 10,
+    keptCount: 8,
+    inFlightGenerations: 1,
+    inFlightQa: 1,
+    targetCount: 10,
+    attemptCount: 8,
+    safetyCap: 30,
+  }),
+  0,
+);
+assert.equal(
+  displayedReason({ verdict: "pending", verdictSource: "pending", reason: JUDGING_REASON }),
+  "Judging QA...",
+);
 assert.equal(clampGenerationLanes(10), 10);
 assert.equal(clampGenerationLanes(8), 8);
 assert.equal(clampGenerationLanes(7), 2);
@@ -843,6 +878,19 @@ const abandoned = selectGenerationSlots({
   width: 2,
 });
 assert.equal(abandoned.some((slot) => slot.index === firstSlot.index), false);
+const pendingHeld = selectGenerationSlots({
+  plan: pourPlan,
+  images: [{ slotIndex: firstSlot.index, verdict: "pending" }],
+  width: 2,
+});
+assert.equal(pendingHeld.some((slot) => slot.index === firstSlot.index), false);
+const reservedHeld = selectGenerationSlots({
+  plan: pourPlan,
+  images: [],
+  width: 2,
+  reserved: [firstSlot.index],
+});
+assert.equal(reservedHeld.some((slot) => slot.index === firstSlot.index), false);
 assert.equal(nextUpscaleLanes(2, false), 2);
 assert.equal(nextUpscaleLanes(3, false), 2);
 assert.equal(nextUpscaleLanes(2, true), 1);
@@ -1251,6 +1299,184 @@ async function main() {
   );
   assert.equal(getJobRow(jobId)?.kept_count, beforeKept + 1);
   assert.equal(healParserMisses(jobId), 0);
+
+  const pendingJob = "job-pending-qa";
+  createJob({
+    id: pendingJob,
+    orderText: "pending judge",
+    targetCount: 2,
+    brief: christmas,
+    modelId: DEFAULT_MODEL_ID,
+    autoKeyword: true,
+    safetyCap: 6,
+    simulation: false,
+    plan: plan.slice(0, 2),
+    longSide: 1200,
+    generationLanes: 10,
+    outputFolder: dir,
+    upscaleEnabled: false,
+  });
+  insertImage({
+    id: "img-pending-keep",
+    jobId: pendingJob,
+    slotIndex: 0,
+    prompt: "a quiet market stall",
+    style: "photo",
+    requestedRatio: "3:2",
+    generateRatio: "3:2",
+    cropped: false,
+    fileRel: "jobs/job-pending-qa/keep.jpg",
+    verdict: "pending",
+    verdictSource: "pending",
+    reason: JUDGING_REASON,
+  });
+  assert.equal(getJobRow(pendingJob)?.attempt_count, 1);
+  assert.equal(getJobRow(pendingJob)?.kept_count, 0);
+  assert.equal(getImageRow("img-pending-keep")?.verdict, "pending");
+  assert.equal(settlePendingVerdict("img-pending-keep", { verdict: "keep", reason: "No problem found." }), true);
+  assert.equal(getImageRow("img-pending-keep")?.verdict, "keep");
+  assert.equal(getImageRow("img-pending-keep")?.verdict_source, "qa");
+  assert.equal(getJobRow(pendingJob)?.kept_count, 1);
+  assert.equal(settlePendingVerdict("img-pending-keep", { verdict: "reject", reason: "too late" }), false);
+  insertImage({
+    id: "img-pending-reject",
+    jobId: pendingJob,
+    slotIndex: 1,
+    prompt: "a second market stall",
+    style: "photo",
+    requestedRatio: "3:2",
+    generateRatio: "3:2",
+    cropped: false,
+    fileRel: "jobs/job-pending-qa/reject.jpg",
+    verdict: "pending",
+    verdictSource: "pending",
+    reason: JUDGING_REASON,
+  });
+  assert.equal(getJobRow(pendingJob)?.kept_count, 1);
+  assert.equal(settlePendingVerdict("img-pending-reject", { verdict: "reject", reason: "The bowl has no support." }), true);
+  assert.equal(getImageRow("img-pending-reject")?.verdict, "reject");
+  assert.equal(getJobRow(pendingJob)?.kept_count, 1);
+  assert.equal(getJobRow(pendingJob)?.attempt_count, 2);
+
+  const stopFolder = fs.mkdtempSync(path.join(os.tmpdir(), "genesis-export-"));
+  const stopJob = "job-stop-export";
+  createJob({
+    id: stopJob,
+    orderText: "stop export",
+    targetCount: 4,
+    brief: christmas,
+    modelId: DEFAULT_MODEL_ID,
+    autoKeyword: true,
+    safetyCap: 12,
+    simulation: false,
+    plan: plan.slice(0, 2),
+    longSide: 1200,
+    generationLanes: 4,
+    outputFolder: stopFolder,
+    upscaleEnabled: false,
+  });
+  const stopRel = path.join("jobs", stopJob, "kept.jpg");
+  fs.mkdirSync(path.dirname(path.join(dir, stopRel)), { recursive: true });
+  fs.writeFileSync(path.join(dir, stopRel), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+  insertImage({
+    id: "img-stop-keep",
+    jobId: stopJob,
+    slotIndex: 0,
+    prompt: "a kept stall",
+    style: "photo",
+    requestedRatio: "3:2",
+    generateRatio: "3:2",
+    cropped: false,
+    fileRel: stopRel,
+    verdict: "keep",
+    verdictSource: "qa",
+    reason: "No problem found.",
+  });
+  saveImageKeywords("img-stop-keep", {
+    title: "Market stall",
+    description: "A quiet market stall.",
+    keywords: ["market", "stall"],
+  });
+  insertImage({
+    id: "img-stop-pending",
+    jobId: stopJob,
+    slotIndex: 1,
+    prompt: "still judging",
+    style: "photo",
+    requestedRatio: "3:2",
+    generateRatio: "3:2",
+    cropped: false,
+    fileRel: stopRel,
+    verdict: "pending",
+    verdictSource: "pending",
+    reason: JUDGING_REASON,
+  });
+  await requestStop(stopJob);
+  assert.equal(getJobRow(stopJob)?.status, "stopped");
+  assert.equal(getImageRow("img-stop-pending")?.verdict, "reject");
+  assert.equal(getImageRow("img-stop-pending")?.reason, STOPPED_QA_REASON);
+  assert.equal(getJobRow(stopJob)?.kept_count, 1);
+  const exported = getImageRow("img-stop-keep")?.export_path ?? "";
+  assert.equal(fs.existsSync(exported), true);
+  assert.equal(path.dirname(exported), stopFolder);
+  const stopCsv = fs.readFileSync(path.join(stopFolder, "genesis-keywords.csv"), "utf8");
+  assert.match(stopCsv, /Market stall/);
+  assert.match(stopCsv, /001-market-stall\.jpg/);
+
+  const overrideFolder = fs.mkdtempSync(path.join(os.tmpdir(), "genesis-override-"));
+  const overrideJob = "job-override-export";
+  createJob({
+    id: overrideJob,
+    orderText: "keep anyway",
+    targetCount: 1,
+    brief: christmas,
+    modelId: DEFAULT_MODEL_ID,
+    autoKeyword: true,
+    safetyCap: 1,
+    simulation: false,
+    plan: plan.slice(0, 1),
+    longSide: 1200,
+    outputFolder: overrideFolder,
+    upscaleEnabled: false,
+  });
+  updateJob(overrideJob, { status: "done", pipelineStage: "done" });
+  const overrideRel = path.join("jobs", overrideJob, "late.jpg");
+  fs.mkdirSync(path.dirname(path.join(dir, overrideRel)), { recursive: true });
+  fs.writeFileSync(path.join(dir, overrideRel), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+  insertImage({
+    id: "img-override",
+    jobId: overrideJob,
+    slotIndex: 0,
+    prompt: "a rejected stall",
+    style: "photo",
+    requestedRatio: "3:2",
+    generateRatio: "3:2",
+    cropped: false,
+    fileRel: overrideRel,
+    verdict: "reject",
+    verdictSource: "qa",
+    reason: "The bowl has no support.",
+  });
+  const overridden = await applyImageOverride(overrideJob, "img-override", "keep", async (_jobId, imageId) => {
+    saveImageKeywords(imageId, {
+      title: "Late keep",
+      description: "Kept after the batch finished.",
+      keywords: ["late", "keep"],
+    });
+  });
+  assert.equal(overridden?.images.find((image) => image.id === "img-override")?.verdict, "keep");
+  const latePath = getImageRow("img-override")?.export_path ?? "";
+  assert.equal(fs.existsSync(latePath), true);
+  assert.equal(path.dirname(latePath), overrideFolder);
+  const lateCsv = fs.readFileSync(path.join(overrideFolder, "genesis-keywords.csv"), "utf8");
+  assert.match(lateCsv, /Late keep/);
+  await applyImageOverride(overrideJob, "img-override", "reject");
+  assert.equal(fs.existsSync(latePath), false);
+  assert.equal(getImageRow("img-override")?.export_path ?? null, null);
+  const afterReject = fs.readFileSync(path.join(overrideFolder, "genesis-keywords.csv"), "utf8");
+  assert.equal(afterReject.includes("Late keep"), false);
+  assert.equal(getJobRow(overrideJob)?.kept_count, 0);
+
   beginUpscale(jobId, 2, 5);
   assert.deepEqual(toJobView(getJobRow(jobId)!).upscale, { done: 2, total: 5 });
   endUpscale(jobId);

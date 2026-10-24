@@ -23,6 +23,7 @@ export function displayedReason(image: {
   verdictSource?: string | null;
   reason?: string | null;
 }): string {
+  if (image.verdict === "pending") return "Judging QA...";
   if (image.verdict === "keep") {
     if (image.verdictSource === "override") return "Kept manually.";
     if (image.verdictSource === "generation") return "Manual review";

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ZoomIn } from "lucide-react";
@@ -155,6 +155,8 @@ export function Studio({ jobId }: { jobId?: string }) {
   const [folderMissing, setFolderMissing] = useState(false);
   const [folderPrompt, setFolderPrompt] = useState(0);
   const [batchStatus, setBatchStatus] = useState<string | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const confirmLock = useRef(false);
 
   function loadStatus() {
     void fetch("/api/status", { cache: "no-store" })
@@ -356,14 +358,14 @@ export function Studio({ jobId }: { jobId?: string }) {
     }
   }
 
-  async function startJob() {
+  async function startJob(): Promise<boolean> {
     if (!folder?.trim()) {
       setFolderMissing(true);
       setError(DESTINATION_REQUIRED);
       setFolderPrompt((value) => value + 1);
-      return;
+      return false;
     }
-    if (!model) return;
+    if (!model) return false;
     setFolderMissing(false);
     setError(null);
     setStarting(true);
@@ -402,21 +404,78 @@ export function Studio({ jobId }: { jobId?: string }) {
         payload = raw ? (JSON.parse(raw) as { id?: string; error?: string }) : {};
       } catch {
         setError(raw.trim().slice(0, 400) || "Could not start the batch.");
-        return;
+        return false;
       }
       if (!response.ok || !payload.id) {
         setError(payload.error || raw.trim().slice(0, 400) || "Could not start the batch.");
-        return;
+        return false;
       }
       loadJobs();
       router.push(`/jobs/${payload.id}`);
+      return true;
     } catch (startError) {
       const message = startError instanceof Error ? startError.message : "";
       setError(message || "Could not start the batch.");
+      return false;
     } finally {
       setStarting(false);
     }
   }
+
+  async function confirmAndStart() {
+    if (confirmLock.current) return;
+    confirmLock.current = true;
+    const started = await startJob();
+    confirmLock.current = false;
+    if (started) setConfirmOpen(false);
+  }
+
+  async function changeFolderFromConfirm() {
+    setError(null);
+    const bridge = genesisBridge();
+    if (!bridge) {
+      setError("Choose the folder in the Genesis app.");
+      return;
+    }
+    const picked = await bridge.pickFolder();
+    if (!picked) return;
+    try {
+      const response = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ outputFolder: picked }),
+      });
+      const payload = (await response.json()) as { outputFolder?: string | null; error?: string };
+      if (!response.ok || !payload.outputFolder) {
+        setError(payload.error ?? "Could not save the folder.");
+        return;
+      }
+      setFolder(payload.outputFolder);
+      setFolderMissing(false);
+    } catch {
+      setError("Could not save the folder.");
+    }
+  }
+
+  const confirmAction = useRef(confirmAndStart);
+  confirmAction.current = confirmAndStart;
+  useEffect(() => {
+    if (!confirmOpen) return;
+    document.getElementById("confirm-start-button")?.focus();
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setConfirmOpen(false);
+        return;
+      }
+      if (event.key === "Enter") {
+        event.preventDefault();
+        void confirmAction.current();
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirmOpen]);
 
   async function stopBatch() {
     if (!jobId) return;
@@ -821,7 +880,15 @@ export function Studio({ jobId }: { jobId?: string }) {
               type="button"
               className="h-12 w-full bg-[#d5ead4] text-base font-semibold text-[#142016] hover:bg-[#e7f6e6]"
               disabled={!canStart}
-              onClick={() => void startJob()}
+              onClick={() => {
+                if (!folder?.trim()) {
+                  setFolderMissing(true);
+                  setError(DESTINATION_REQUIRED);
+                  setFolderPrompt((value) => value + 1);
+                  return;
+                }
+                setConfirmOpen(true);
+              }}
             >
               {starting ? "Starting…" : "Start Batch"}
             </Button>
@@ -850,6 +917,43 @@ export function Studio({ jobId }: { jobId?: string }) {
           />
         )}
       </div>
+      {confirmOpen ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="folder-confirm-title"
+          className="fixed inset-0 z-50 grid place-items-center bg-black/75 p-4"
+        >
+          <div className="w-full max-w-lg rounded-2xl border border-neutral-700 bg-[#202020] p-5 shadow-2xl">
+            <h2 id="folder-confirm-title" className="text-lg font-semibold text-white">
+              Save this batch to
+            </h2>
+            <p className="mt-1 text-sm text-neutral-400">
+              Confirm the destination folder before the first image is generated.
+            </p>
+            <p className="mt-4 break-all rounded-lg bg-black px-3 py-3 font-mono text-sm text-[#d5ead4]">
+              {folder}
+            </p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <Button
+                id="confirm-start-button"
+                type="button"
+                className="h-10 bg-[#d5ead4] text-sm font-semibold text-[#142016] hover:bg-[#e7f6e6]"
+                disabled={starting}
+                onClick={() => void confirmAndStart()}
+              >
+                {starting ? "Starting…" : "Confirm & Start Batch"}
+              </Button>
+              <Button type="button" variant="outline" className="h-10" onClick={() => void changeFolderFromConfirm()}>
+                Change Folder...
+              </Button>
+              <Button type="button" variant="ghost" className="h-10" onClick={() => setConfirmOpen(false)}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -1155,6 +1259,24 @@ function BatchWorkspace({
 
   return (
     <div className="flex flex-col gap-4">
+      {job.cullingMode === "manual" && job.status === "stopped" && kept.length > 0 ? (
+        <section className="rounded-2xl border border-[#d5ead4] bg-[#1c2a1c] px-4 py-4">
+          <p className="text-base font-semibold text-white">
+            Batch stopped. {kept.length} kept {kept.length === 1 ? "image is" : "images are"} not in the destination folder yet.
+          </p>
+          <p className="mt-1 text-sm text-neutral-300">
+            One click sends them to PhotoKeyworder and exports the JPEGs to {job.outputFolder || "the destination folder"}.
+          </p>
+          <Button
+            type="button"
+            className="mt-3 h-11 bg-[#d5ead4] px-4 text-sm font-semibold text-[#142016] hover:bg-[#e7f6e6]"
+            disabled={keywording || job.keywordStatus === "running" || readyToDownload}
+            onClick={() => void keyword()}
+          >
+            Send Kept Images to PhotoKeyworder & Export
+          </Button>
+        </section>
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-xl font-medium text-white">{job.brief.themeIt}</h1>
@@ -1334,8 +1456,17 @@ function BatchWorkspace({
                 )}
                 <div className="flex flex-col gap-2 p-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    <Badge className={verdict === "keep" ? "border-transparent bg-emerald-800 text-emerald-50" : undefined} variant={verdict === "reject" ? "destructive" : "secondary"}>
-                      {verdict === "keep" ? "Kept" : verdict === "reject" ? "Rejected" : "Error"}
+                    <Badge
+                      className={
+                        verdict === "keep"
+                          ? "border-transparent bg-emerald-800 text-emerald-50"
+                          : verdict === "pending"
+                            ? "border-transparent bg-amber-700 text-amber-50"
+                            : undefined
+                      }
+                      variant={verdict === "reject" ? "destructive" : "secondary"}
+                    >
+                      {verdict === "keep" ? "Kept" : verdict === "reject" ? "Rejected" : verdict === "pending" ? "Judging QA..." : "Error"}
                     </Badge>
                     <span className="text-xs text-neutral-400">
                       {styleName(image.style)} · {image.requestedRatio}

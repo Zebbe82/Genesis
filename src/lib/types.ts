@@ -49,7 +49,7 @@ export type KeywordStatus =
   | "partial"
   | "failed";
 
-export type Verdict = "keep" | "reject" | "error";
+export type Verdict = "keep" | "reject" | "error" | "pending";
 
 /** One visible defect from the checklist. Absent when the image is kept. */
 export type CullDefect = {
@@ -67,8 +67,10 @@ export type JobImage = {
   generateRatio: string;
   cropped: boolean;
   verdict: Verdict;
-  verdictSource: "qa" | "override" | "generation";
+  verdictSource: "qa" | "override" | "generation" | "pending";
   reason: string;
+  /** Absolute path of the JPEG copied into the destination folder. */
+  exportPath?: string | null;
   cullDefects: CullDefect[];
   title: string | null;
   description: string | null;

@@ -60,7 +60,7 @@ type ImageRow = {
   cropped: number;
   file_rel: string | null;
   verdict: Verdict;
-  verdict_source: "qa" | "override" | "generation";
+  verdict_source: "qa" | "override" | "generation" | "pending";
   reason: string;
   cull_json: string | null;
   title: string | null;
@@ -68,6 +68,7 @@ type ImageRow = {
   keywords_json: string | null;
   agency_rel: string | null;
   upscale_status: string | null;
+  export_path: string | null;
   created_at: string;
 };
 
@@ -161,6 +162,9 @@ function openDatabase(): DatabaseSync {
   }
   if (!imageColumns.some((column) => column.name === "upscale_status")) {
     db.exec("ALTER TABLE images ADD COLUMN upscale_status TEXT");
+  }
+  if (!imageColumns.some((column) => column.name === "export_path")) {
+    db.exec("ALTER TABLE images ADD COLUMN export_path TEXT");
   }
   return db;
 }
@@ -314,7 +318,7 @@ export function insertImage(input: {
   cropped: boolean;
   fileRel: string | null;
   verdict: Verdict;
-  verdictSource: "qa" | "override" | "generation";
+  verdictSource: "qa" | "override" | "generation" | "pending";
   reason: string;
   cullDefects?: CullDefect[];
 }): void {
@@ -390,6 +394,7 @@ function imageFromRow(row: ImageRow): JobImage {
       ? (JSON.parse(row.keywords_json) as string[])
       : null,
     agencyReady: agencyFileReady(row.agency_rel),
+    exportPath: row.export_path ?? null,
     upscaleStatus:
       row.upscale_status === "done" || row.upscale_status === "skipped" || row.upscale_status === "failed"
         ? row.upscale_status
@@ -595,4 +600,59 @@ export function saveImageAgency(imageId: string, agencyRel: string): void {
 
 export function saveImageUpscaleStatus(imageId: string, status: "done" | "skipped" | "failed"): void {
   getDb().prepare("UPDATE images SET upscale_status = ? WHERE id = ?").run(status, imageId);
+}
+
+/** Turns a pending card into keep, reject, or error. Kept count moves only on keep. */
+export function settlePendingVerdict(
+  imageId: string,
+  input: {
+    verdict: "keep" | "reject" | "error";
+    reason: string;
+    cullDefects?: CullDefect[];
+    verdictSource?: "qa" | "generation";
+  },
+): boolean {
+  const row = getImageRow(imageId);
+  if (!row || row.verdict !== "pending") return false;
+  const db = getDb();
+  db.exec("BEGIN");
+  try {
+    const result = db.prepare(
+      `UPDATE images SET verdict = ?, verdict_source = ?, reason = ?, cull_json = ? WHERE id = ? AND verdict = 'pending'`,
+    ).run(
+      input.verdict,
+      input.verdictSource ?? (input.verdict === "error" ? "generation" : "qa"),
+      input.reason,
+      input.cullDefects && input.cullDefects.length > 0 ? JSON.stringify(input.cullDefects) : null,
+      imageId,
+    );
+    const changed = Number(result.changes) > 0;
+    if (changed && input.verdict === "keep") {
+      db.prepare("UPDATE jobs SET kept_count = kept_count + 1, updated_at = ? WHERE id = ?").run(now(), row.job_id);
+    }
+    db.exec("COMMIT");
+    return changed;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+/** Stop marks unfinished QA as rejected. Kept count stays where it is. */
+export function rejectPendingImages(jobId: string, reason: string): number {
+  const result = getDb()
+    .prepare(
+      `UPDATE images SET verdict = 'reject', verdict_source = 'qa', reason = ?, cull_json = NULL
+       WHERE job_id = ? AND verdict = 'pending'`,
+    )
+    .run(reason, jobId);
+  return Number(result.changes);
+}
+
+export function saveImageExportPath(imageId: string, exportPath: string): void {
+  getDb().prepare("UPDATE images SET export_path = ? WHERE id = ?").run(exportPath, imageId);
+}
+
+export function clearImageExportPath(imageId: string): void {
+  getDb().prepare("UPDATE images SET export_path = NULL WHERE id = ?").run(imageId);
 }

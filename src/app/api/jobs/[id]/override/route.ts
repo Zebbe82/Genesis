@@ -1,6 +1,5 @@
-import { getJobRow, setImageVerdict, toJobView, updateJob } from "@/lib/db";
-import { startBlocker } from "@/lib/preflight";
-import { kickJob } from "@/lib/runner";
+import { getJobRow, toJobView } from "@/lib/db";
+import { applyImageOverride } from "@/lib/runner";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,28 +19,10 @@ export async function POST(
   const existing = getJobRow(id);
   if (!existing) return Response.json({ error: "Batch not found." }, { status: 404 });
 
-  const view = setImageVerdict(body.imageId, body.verdict);
+  const view = await applyImageOverride(id, body.imageId, body.verdict);
   if (!view || view.id !== id) {
     return Response.json({ error: "This image cannot be changed." }, { status: 400 });
   }
-
-  const row = getJobRow(id);
-  if (
-    row &&
-    row.status === "done" &&
-    row.kept_count < row.target_count &&
-    row.attempt_count < row.safety_cap
-  ) {
-    const need = Math.max(1, row.target_count - row.kept_count);
-    const blocked = await startBlocker(row.model_id, need);
-    if (blocked) {
-      updateJob(id, { error: blocked });
-    } else {
-      updateJob(id, { status: "running", error: null });
-      kickJob(id);
-    }
-  }
-
   const fresh = getJobRow(id);
   return Response.json(fresh ? toJobView(fresh) : view);
 }

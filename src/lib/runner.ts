@@ -4,6 +4,7 @@ import { engineFileRel, engineJpeg, fitToRatio } from "./crop";
 import { parseCreative } from "./creative";
 import {
   absoluteImagePath,
+  clearImageExportPath,
   dataDir,
   getImageRow,
   getJobRow,
@@ -12,11 +13,16 @@ import {
   listRunningJobIds,
   readBrief,
   readPlan,
+  rejectPendingImages,
   saveImageAgency,
+  saveImageExportPath,
   saveImageKeywords,
   saveImageUpscaleStatus,
   savePlan,
+  setImageVerdict,
   setJobUpscaleEnabled,
+  settlePendingVerdict,
+  toJobView,
   updateJob,
 } from "./db";
 import { generationTier, getModel } from "./models";
@@ -31,6 +37,7 @@ import {
 } from "./photokeyworder";
 import { buildPlan, distinctPrompts } from "./planner";
 import { SCENE_CHUNK, planThemeScenes } from "./scene-plan";
+import { startBlocker } from "./preflight";
 import { providerForModel } from "./providers";
 import { reviewImage } from "./qa";
 import { redactSecrets } from "./redact";
@@ -46,7 +53,7 @@ import {
 import { beginUpscale, endUpscale } from "./upscale-progress";
 import type { JobRow } from "./db";
 import type { PhotoKeyworderMetadata } from "./photokeyworder";
-import type { PlannedPrompt } from "./types";
+import type { CullDefect, JobView, PlannedPrompt } from "./types";
 
 const globalRun = globalThis as unknown as {
   __lottoRunning?: Set<string>;
@@ -82,18 +89,41 @@ export const PROMPT_REJECT_LIMIT = 2;
 /** PhotoKeyworder requests in flight for one batch. */
 export const PK_CONCURRENCY = 10;
 
+/** Parallel Gemini 4 Argon checks. Generation does not wait on these. */
+export const QA_CONCURRENCY = 10;
+
 export const USER_STOP_MESSAGE = "Batch stopped by user";
+
+export const JUDGING_REASON = "Judging QA...";
+
+export const STOPPED_QA_REASON = "Stopped before QA completed";
 
 const stopFlags = new Set<string>();
 const abortControllers = new Map<string, AbortController>();
+const qaAbortControllers = new Map<string, AbortController>();
+const jobWake = new Map<string, () => void>();
 
-export function requestStop(jobId: string): void {
+function wakeJob(jobId: string): void {
+  jobWake.get(jobId)?.();
+}
+
+export function requestStop(jobId: string): Promise<void> {
   stopFlags.add(jobId);
   abortControllers.get(jobId)?.abort();
+  qaAbortControllers.get(jobId)?.abort();
+  rejectPendingImages(jobId, STOPPED_QA_REASON);
   const row = getJobRow(jobId);
   if (row?.status === "running") {
-    updateJob(jobId, { status: "stopped", error: USER_STOP_MESSAGE });
+    const deliver = !manualCull(row) && row.kept_count > 0;
+    updateJob(jobId, {
+      status: "stopped",
+      error: USER_STOP_MESSAGE,
+      pipelineStage: deliver ? "keyword" : manualCull(row) ? "generate" : "done",
+    });
   }
+  wakeJob(jobId);
+  if (runningSet().has(jobId)) return Promise.resolve();
+  return finishStoppedJob(jobId);
 }
 
 function jobStopped(jobId: string): boolean {
@@ -110,13 +140,29 @@ export function clampGenerationLanes(value: number): 1 | 2 | 4 | 8 | 10 {
   return 2;
 }
 
-/** Images to launch now. Close to the target, this drops to one at a time. */
+/** Images to launch now. The lane count stays in force down to the last image. */
 export function waveSize(concurrency: number, needed: number): number {
   const lanes = clampGenerationLanes(concurrency);
   const remaining = Math.floor(needed);
   if (remaining < 1) return 0;
-  if (remaining <= 2) return 1;
   return Math.min(lanes, remaining);
+}
+
+/** Open generation slots once in-flight work is counted. Never a serial tail. */
+export function launchWidth(input: {
+  lanes: number;
+  keptCount: number;
+  inFlightGenerations: number;
+  inFlightQa: number;
+  targetCount: number;
+  attemptCount: number;
+  safetyCap: number;
+}): number {
+  const lanes = clampGenerationLanes(input.lanes);
+  const open = Math.floor(input.targetCount - (input.keptCount + input.inFlightGenerations + input.inFlightQa));
+  const room = Math.floor(input.safetyCap - (input.attemptCount + input.inFlightGenerations));
+  if (open < 1 || room < 1) return 0;
+  return Math.min(lanes, open, room);
 }
 
 /** Never more than the chosen lanes, the images still needed, or the safety room. */
@@ -137,14 +183,16 @@ export function selectGenerationSlots(input: {
   plan: PlannedPrompt[];
   images: readonly { slotIndex: number; verdict: string }[];
   width: number;
+  /** Slot indexes whose JPEG is not in SQLite yet. */
+  reserved?: readonly number[];
 }): PlannedPrompt[] {
   const width = Math.max(0, Math.floor(input.width));
   if (width < 1) return [];
-  const kept = new Set<number>();
+  const kept = new Set<number>(input.reserved ?? []);
   const rejects = new Map<number, number>();
   for (const image of input.images) {
     if (!Number.isInteger(image.slotIndex)) continue;
-    if (image.verdict === "keep") kept.add(image.slotIndex);
+    if (image.verdict === "keep" || image.verdict === "pending") kept.add(image.slotIndex);
     else if (image.verdict === "reject") {
       rejects.set(image.slotIndex, (rejects.get(image.slotIndex) ?? 0) + 1);
     }
@@ -228,7 +276,20 @@ function pipelineFor(jobId: string): Pipeline {
   return pipe;
 }
 
-const batchDelivery = new Set<string>();
+const deliveryTails = new Map<string, Promise<void>>();
+
+function enqueueDelivery(jobId: string, work: () => Promise<void>): Promise<void> {
+  const previous = deliveryTails.get(jobId) ?? Promise.resolve();
+  const run = previous.then(work, work);
+  deliveryTails.set(
+    jobId,
+    run.then(
+      () => undefined,
+      () => undefined,
+    ),
+  );
+  return run;
+}
 
 async function mapPool<T>(items: readonly T[], limit: number, worker: (item: T) => Promise<void>): Promise<void> {
   const gate = makeGate(Math.max(1, limit));
@@ -280,29 +341,65 @@ async function keywordOne(jobId: string, imageId: string, pipe: Pipeline): Promi
   }
 }
 
+function keptInOrder(jobId: string) {
+  return listImages(jobId)
+    .filter((image) => image.verdict === "keep")
+    .sort((left, right) => left.slotIndex - right.slotIndex);
+}
+
+function keyworded(image: { title: string | null; keywords: string[] | null }): boolean {
+  return Boolean(image.title) && (image.keywords?.length ?? 0) > 0;
+}
+
+function writeCsvFromExports(jobId: string, folder: string | null): void {
+  if (!folder) return;
+  const csvRows: { filename: string; title: string; description: string; keywords: string[] }[] = [];
+  for (const image of keptInOrder(jobId)) {
+    if (!keyworded(image) || !image.exportPath || !fs.existsSync(image.exportPath)) continue;
+    csvRows.push({
+      filename: path.basename(image.exportPath),
+      title: image.title || "image",
+      description: image.description ?? image.title ?? "image",
+      keywords: image.keywords ?? [],
+    });
+  }
+  try {
+    writeKeywordCsv(folder, csvRows);
+  } catch (error) {
+    pipelineFor(jobId).lastError = clientError(error, "Could not write the keyword CSV.");
+  }
+}
+
+function removeExportedFile(imageId: string): void {
+  const row = getImageRow(imageId);
+  const dest = row?.export_path;
+  if (!dest) return;
+  try {
+    if (fs.existsSync(dest)) fs.unlinkSync(dest);
+  } catch (error) {
+    console.error("remove export", error);
+  }
+  clearImageExportPath(imageId);
+}
+
 async function exportKeptFiles(jobId: string, upscaleEnabled: boolean): Promise<void> {
   const row = getJobRow(jobId);
   if (!row) return;
   const folder = row.output_folder?.trim() || readLocalSettings().outputFolder;
-  const keeps = listImages(jobId)
-    .filter((image) => image.verdict === "keep")
-    .sort((left, right) => left.slotIndex - right.slotIndex);
-  const csvRows: { filename: string; title: string; description: string; keywords: string[] }[] = [];
+  const keeps = keptInOrder(jobId);
   if (!upscaleEnabled) {
     keeps.forEach((image, index) => {
-      const filename = agencyExportName({ index, title: image.title || "image" });
-      if (!image.title || !(image.keywords?.length)) return;
-      csvRows.push({
-        filename,
-        title: image.title,
-        description: image.description ?? image.title,
-        keywords: image.keywords ?? [],
-      });
-      if (image.agencyReady) return;
+      if (!keyworded(image)) return;
+      if (image.exportPath && fs.existsSync(image.exportPath)) return;
       const stored = getImageRow(image.id);
       if (!stored?.file_rel || !folder) return;
       try {
-        publishAgencyJpeg(absoluteImagePath(stored.file_rel), filename, folder);
+        const dest = publishAgencyJpeg(
+          absoluteImagePath(stored.file_rel),
+          agencyExportName({ index, title: image.title || "image" }),
+          folder,
+        );
+        saveImageExportPath(image.id, dest);
         saveImageAgency(image.id, stored.file_rel);
         saveImageUpscaleStatus(image.id, "skipped");
       } catch (error) {
@@ -313,23 +410,25 @@ async function exportKeptFiles(jobId: string, upscaleEnabled: boolean): Promise<
   } else {
     const tasks: UpscaleTask[] = [];
     keeps.forEach((image, index) => {
-      if (!image.title || !(image.keywords?.length)) return;
-      const filename = agencyExportName({ index, title: image.title });
-      csvRows.push({
-        filename,
-        title: image.title,
-        description: image.description ?? image.title,
-        keywords: image.keywords ?? [],
-      });
-      if (image.agencyReady && image.upscaleStatus !== "skipped") return;
+      if (!keyworded(image)) return;
+      const alreadyUpscaled = image.upscaleStatus === "done" && Boolean(image.exportPath && fs.existsSync(image.exportPath));
+      if (alreadyUpscaled) return;
+      if (image.exportPath && image.upscaleStatus === "skipped") {
+        try {
+          if (fs.existsSync(image.exportPath)) fs.unlinkSync(image.exportPath);
+        } catch (error) {
+          console.error("replace native export", error);
+        }
+        clearImageExportPath(image.id);
+      }
       const stored = getImageRow(image.id);
       if (!stored?.file_rel) return;
       tasks.push({
         imageId: image.id,
         source: absoluteImagePath(stored.file_rel),
         meta: {
-          title: image.title,
-          description: image.description ?? image.title,
+          title: image.title || "image",
+          description: image.description ?? image.title ?? "image",
           keywords: image.keywords ?? [],
           creditsLeft: null,
           generationId: null,
@@ -340,50 +439,132 @@ async function exportKeptFiles(jobId: string, upscaleEnabled: boolean): Promise<
       });
     });
     if (tasks.length > 0) {
-      const result = await upscalePending(jobId, tasks, keeps.filter((image) => image.agencyReady).length);
+      const done = keeps.filter((image) => image.upscaleStatus === "done" && image.exportPath).length;
+      const result = await upscalePending(jobId, tasks, done);
       if (result.failed > 0) pipelineFor(jobId).lastError = result.lastError;
     }
   }
-  if (folder && csvRows.length > 0) {
-    try {
-      writeKeywordCsv(folder, csvRows);
-    } catch (error) {
-      pipelineFor(jobId).lastError = clientError(error, "Could not write the keyword CSV.");
-    }
-  }
+  writeCsvFromExports(jobId, folder);
 }
 
 function manualCull(row: { culling_mode?: string | null }): boolean {
   return row.culling_mode === "manual";
 }
 
-/** Step 2 then step 3. Generation must already be finished. Final JPEGs are written only after keywording. */
-async function deliverBatch(jobId: string): Promise<void> {
-  if (batchDelivery.has(jobId)) return;
-  batchDelivery.add(jobId);
+/** Step 2 then step 3. Final JPEGs are written only after keywording. Re-entry exports newly kept files. */
+async function runDelivery(
+  jobId: string,
+  keyword?: (jobId: string, imageId: string) => Promise<void>,
+): Promise<void> {
   try {
     const row = getJobRow(jobId);
     if (!row) return;
     const keeps = listImages(jobId).filter((image) => image.verdict === "keep");
-    if (keeps.length === 0) return;
-    if (!photoKeyworderConfigured() && !openRouterConfigured()) {
+    const folder = row.output_folder?.trim() || readLocalSettings().outputFolder;
+    if (keeps.length === 0) {
+      writeCsvFromExports(jobId, folder);
+      return;
+    }
+    const pending = keeps.filter((image) => !keyworded(image));
+    if (pending.length > 0 && !keyword && !photoKeyworderConfigured() && !openRouterConfigured()) {
       updateJob(jobId, {
         keywordStatus: "failed",
         keywordError: "The PhotoKeyworder API key is missing.",
         pipelineStage: "keyword",
       });
-      return;
+    } else if (pending.length > 0) {
+      updateJob(jobId, { keywordStatus: "running", keywordError: null, pipelineStage: "keyword" });
+      const pipe = pipelineFor(jobId);
+      await mapPool(pending, PK_CONCURRENCY, (image) =>
+        keyword ? keyword(jobId, image.id) : keywordOne(jobId, image.id, pipe),
+      );
+      await settleDelivery(jobId);
+    } else {
+      updateJob(jobId, { keywordStatus: "done", keywordError: null });
     }
-    updateJob(jobId, { keywordStatus: "running", keywordError: null, pipelineStage: "keyword" });
-    const pipe = pipelineFor(jobId);
-    const pending = keeps.filter((image) => !(image.title && (image.keywords?.length ?? 0) > 0));
-    await mapPool(pending, PK_CONCURRENCY, (image) => keywordOne(jobId, image.id, pipe));
-    await settleDelivery(jobId);
+    const fresh = getJobRow(jobId);
     updateJob(jobId, { pipelineStage: "export" });
-    await exportKeptFiles(jobId, row.upscale_enabled !== 0);
+    await exportKeptFiles(jobId, (fresh ?? row).upscale_enabled !== 0);
   } finally {
     endUpscale(jobId);
   }
+}
+
+function deliverBatch(jobId: string): Promise<void> {
+  return enqueueDelivery(jobId, () => runDelivery(jobId));
+}
+
+/** Keyword, 4x when enabled, copy into the destination folder, and rewrite the CSV. */
+export function syncKeptExports(
+  jobId: string,
+  keyword?: (jobId: string, imageId: string) => Promise<void>,
+): Promise<void> {
+  return enqueueDelivery(jobId, () => runDelivery(jobId, keyword));
+}
+
+export async function finishStoppedJob(jobId: string): Promise<void> {
+  rejectPendingImages(jobId, STOPPED_QA_REASON);
+  const row = getJobRow(jobId);
+  if (!row) return;
+  const stopped = { status: "stopped" as const, error: USER_STOP_MESSAGE };
+  if (!manualCull(row) && row.kept_count > 0) {
+    updateJob(jobId, { ...stopped, pipelineStage: "keyword" });
+    try {
+      await deliverBatch(jobId);
+    } finally {
+      updateJob(jobId, { ...stopped, pipelineStage: "done" });
+    }
+    return;
+  }
+  updateJob(jobId, {
+    ...stopped,
+    pipelineStage: manualCull(row) ? "generate" : "done",
+  });
+}
+
+function pastGeneration(row: JobRow): boolean {
+  if (row.status === "done" || row.status === "stopped") return true;
+  return row.pipeline_stage === "keyword" || row.pipeline_stage === "export" || row.pipeline_stage === "done";
+}
+
+/** Keep anyway delivers the new file. Reject anyway removes it and rewrites the CSV. */
+export async function applyImageOverride(
+  jobId: string,
+  imageId: string,
+  verdict: "keep" | "reject",
+  keyword?: (jobId: string, imageId: string) => Promise<void>,
+): Promise<JobView | null> {
+  const existing = getJobRow(jobId);
+  if (!existing) return null;
+  const view = setImageVerdict(imageId, verdict);
+  if (!view || view.id !== jobId) return null;
+  const row = getJobRow(jobId);
+  if (verdict === "reject") {
+    await enqueueDelivery(jobId, async () => {
+      removeExportedFile(imageId);
+      const folder = row?.output_folder?.trim() || readLocalSettings().outputFolder;
+      writeCsvFromExports(jobId, folder);
+    });
+  } else if (row && pastGeneration(row)) {
+    await syncKeptExports(jobId, keyword);
+  }
+  const latest = getJobRow(jobId);
+  if (
+    latest &&
+    latest.status === "done" &&
+    latest.kept_count < latest.target_count &&
+    latest.attempt_count < latest.safety_cap
+  ) {
+    const need = Math.max(1, latest.target_count - latest.kept_count);
+    const blocked = await startBlocker(latest.model_id, need);
+    if (blocked) updateJob(jobId, { error: blocked });
+    else {
+      updateJob(jobId, { status: "running", error: null, pipelineStage: "generate" });
+      kickJob(jobId);
+    }
+  }
+  const fresh = getJobRow(jobId);
+  return fresh ? toJobView(fresh) : view;
 }
 
 async function settleDelivery(jobId: string): Promise<void> {
@@ -518,154 +699,210 @@ async function primeCreativeScenes(row: JobRow): Promise<void> {
 }
 
 async function runJob(jobId: string): Promise<void> {
+  const opening = getJobRow(jobId);
+  if (!opening || opening.status !== "running") return;
+  if (jobStopped(jobId)) {
+    await finishStoppedJob(jobId);
+    return;
+  }
+  try {
+    await primeCreativeScenes(opening);
+  } catch (error) {
+    if (isOpenRouterCreditError(error)) {
+      updateJob(jobId, { status: "failed", error: OPENROUTER_CREDIT_MESSAGE, pipelineStage: "generate" });
+      return;
+    }
+  }
+
+  const ready = getJobRow(jobId);
+  if (!ready || ready.status !== "running") return;
+  if (jobStopped(jobId)) {
+    await finishStoppedJob(jobId);
+    return;
+  }
+  if (ready.simulation) {
+    updateJob(jobId, { status: "failed", error: "This batch cannot continue." });
+    return;
+  }
+  const provider = providerForModel(ready.model_id);
+  if (!provider || !provider.configured()) {
+    updateJob(jobId, {
+      status: "failed",
+      error: provider ? `The ${provider.label} API key is missing.` : "This model has no provider.",
+    });
+    return;
+  }
+  const generationProvider = provider;
+  if (!manualCull(ready) && !openRouterConfigured()) {
+    updateJob(jobId, {
+      status: "failed",
+      error: "The OpenRouter API key is missing, so culling cannot run.",
+    });
+    return;
+  }
+
+  const genAbort = new AbortController();
+  const qaAbort = new AbortController();
+  abortControllers.set(jobId, genAbort);
+  qaAbortControllers.set(jobId, qaAbort);
+
   let consecutiveErrors = 0;
   let extensions = 0;
-  let scenesPrimed = false;
+  let creditStop = false;
+  let lastError = "";
+  let inFlightGen = 0;
+  let inFlightQa = 0;
+  let pendingWake = false;
+  let settle: (() => void) | null = null;
+  const reserved = new Set<number>();
+  const generations = new Set<Promise<void>>();
+  const qaGate = makeGate(QA_CONCURRENCY);
 
-  while (true) {
-    const row = getJobRow(jobId);
-    if (!row) return;
-    if (row.status === "failed" || row.status === "done") return;
-    if (jobStopped(jobId) || row.status === "stopped") {
-      await finishAfterGeneration(jobId, "stopped");
-      return;
+  const notify = () => {
+    pendingWake = true;
+    const resume = settle;
+    settle = null;
+    resume?.();
+  };
+  jobWake.set(jobId, notify);
+  const waitTurn = () => {
+    if (pendingWake) {
+      pendingWake = false;
+      return Promise.resolve();
     }
-    if (row.status !== "running") return;
-    if (!scenesPrimed) {
-      scenesPrimed = true;
+    return new Promise<void>((resolve) => {
+      settle = () => {
+        pendingWake = false;
+        resolve();
+      };
+    });
+  };
+
+  const creativeOf = (row: JobRow) => ({
+    visualStyle: row.visual_style,
+    lighting: row.lighting,
+    framing: row.framing,
+    people: row.people,
+    copySpace: row.copy_space,
+  });
+
+  function startQa(imageId: string, jpeg: Buffer, row: JobRow, scene: string): void {
+    inFlightQa += 1;
+    void (async () => {
+      await acquire(qaGate);
       try {
-        await primeCreativeScenes(row);
+        if (qaAbort.signal.aborted || jobStopped(jobId)) return;
+        const review = await reviewImage(jpeg, readBrief(row), creativeOf(row), scene, qaAbort.signal);
+        if (qaAbort.signal.aborted || jobStopped(jobId)) return;
+        const kept = settlePendingVerdict(imageId, {
+          verdict: review.verdict,
+          reason: review.verdict === "keep" ? "No problem found." : redactSecrets(review.reason),
+          cullDefects: review.verdict === "reject" ? review.defects : [],
+        });
+        if (kept) consecutiveErrors = 0;
       } catch (error) {
+        if (error instanceof Error && error.name === "AbortError") return;
         if (isOpenRouterCreditError(error)) {
-          updateJob(jobId, { status: "failed", error: OPENROUTER_CREDIT_MESSAGE, pipelineStage: "generate" });
+          creditStop = true;
+          lastError = OPENROUTER_CREDIT_MESSAGE;
           return;
         }
+        settlePendingVerdict(imageId, {
+          verdict: "error",
+          reason: clientError(error, "Generation failed"),
+          verdictSource: "generation",
+        });
+        consecutiveErrors += 1;
+      } finally {
+        release(qaGate);
+        inFlightQa -= 1;
+        notify();
       }
-    }
-    if (row.simulation) {
-      updateJob(jobId, {
-        status: "failed",
-        error: "This batch cannot continue.",
+    })();
+  }
+
+  for (const image of listImages(jobId)) {
+    if (image.verdict !== "pending") continue;
+    const stored = getImageRow(image.id);
+    if (!stored?.file_rel) {
+      settlePendingVerdict(image.id, {
+        verdict: "error",
+        reason: "Generation failed",
+        verdictSource: "generation",
       });
-      return;
-    }
-    if (row.kept_count >= row.target_count || row.attempt_count >= row.safety_cap) {
-      await finishAfterGeneration(jobId, jobStopped(jobId) ? "stopped" : "done");
-      return;
-    }
-
-    const plan = readPlan(row);
-    const images = listImages(jobId);
-    const width = generationWidth({
-      lanes: row.generation_lanes,
-      attemptCount: row.attempt_count,
-      safetyCap: row.safety_cap,
-      remainingNeeded: row.target_count - row.kept_count,
-    });
-    const slots = selectGenerationSlots({
-      plan,
-      images: images.map((image) => ({ slotIndex: image.slotIndex, verdict: image.verdict })),
-      width,
-    });
-    if (slots.length < 1) {
-      let extended = false;
-      try {
-        extended = extensions < 40 && (await extendPlan(row));
-      } catch (error) {
-        if (isOpenRouterCreditError(error)) {
-          updateJob(jobId, { status: "failed", error: OPENROUTER_CREDIT_MESSAGE, pipelineStage: "generate" });
-          return;
-        }
-      }
-      if (!extended) {
-        await finishAfterGeneration(jobId, jobStopped(jobId) ? "stopped" : "done");
-        return;
-      }
-      extensions += 1;
       continue;
     }
-
-    const provider = providerForModel(row.model_id);
-    if (!provider?.configured()) {
-      updateJob(jobId, {
-        status: "failed",
-        error: provider
-          ? `The ${provider.label} API key is missing.`
-          : "This model has no provider.",
+    try {
+      startQa(image.id, fs.readFileSync(absoluteImagePath(stored.file_rel)), ready, image.prompt);
+    } catch (error) {
+      settlePendingVerdict(image.id, {
+        verdict: "error",
+        reason: clientError(error, "Generation failed"),
+        verdictSource: "generation",
       });
-      return;
     }
-    if (!manualCull(row) && !openRouterConfigured()) {
-      updateJob(jobId, {
-        status: "failed",
-        error: "The OpenRouter API key is missing, so culling cannot run.",
-      });
-      return;
-    }
+  }
 
-    const brief = readBrief(row);
-    const model = getModel(row.model_id);
-    const controller = new AbortController();
-    abortControllers.set(jobId, controller);
-    let batchErrors = 0;
-    let batchHadSuccess = false;
-    let lastError = "";
-    let creditStop = false;
-    const settleLane = async (slot: (typeof slots)[number]) => {
-      if (creditStop || jobStopped(jobId)) return;
-      const attempt = await generateAttempt({
-        jobId,
-        provider,
-        modelId: row.model_id,
-        prompt: slot.prompt,
-        aspectRatio: explicitAspectRatio(slot.generateRatio),
-        requestedRatio: slot.requestedRatio,
-        resolution: generationTier(model),
-        quality: model?.quality,
-        longSide: clampLongSide(row.long_side),
-        signal: controller.signal,
-      });
-      if (attempt.error === OPENROUTER_CREDIT_MESSAGE) {
-        creditStop = true;
-        lastError = OPENROUTER_CREDIT_MESSAGE;
-        insertImage({
-          id: attempt.id,
-          jobId,
-          slotIndex: slot.index,
-          prompt: slot.prompt,
-          style: slot.style,
-          requestedRatio: slot.requestedRatio,
-          generateRatio: slot.generateRatio,
-          cropped: false,
-          fileRel: attempt.relative,
-          verdict: "error",
-          verdictSource: "generation",
-          reason: OPENROUTER_CREDIT_MESSAGE,
-        });
-        return;
-      }
-      if (attempt.error === "aborted") return;
-      if (attempt.error || !attempt.jpeg || !attempt.relative) {
-        batchErrors += 1;
-        lastError = attempt.error ?? "Generation failed";
-        insertImage({
-          id: attempt.id,
-          jobId,
-          slotIndex: slot.index,
-          prompt: slot.prompt,
-          style: slot.style,
-          requestedRatio: slot.requestedRatio,
-          generateRatio: slot.generateRatio,
-          cropped: false,
-          fileRel: null,
-          verdict: "error",
-          verdictSource: "generation",
-          reason: lastError,
-        });
-        return;
-      }
-
+  function startGen(slot: PlannedPrompt): void {
+    inFlightGen += 1;
+    reserved.add(slot.index);
+    const task = (async () => {
       try {
+        const row = getJobRow(jobId);
+        if (!row) return;
+        const model = getModel(row.model_id);
+        const attempt = await generateAttempt({
+          jobId,
+          provider: generationProvider,
+          modelId: row.model_id,
+          prompt: slot.prompt,
+          aspectRatio: explicitAspectRatio(slot.generateRatio),
+          requestedRatio: slot.requestedRatio,
+          resolution: generationTier(model),
+          quality: model?.quality,
+          longSide: clampLongSide(row.long_side),
+          signal: genAbort.signal,
+        });
+        if (attempt.error === OPENROUTER_CREDIT_MESSAGE) {
+          creditStop = true;
+          lastError = OPENROUTER_CREDIT_MESSAGE;
+          insertImage({
+            id: attempt.id,
+            jobId,
+            slotIndex: slot.index,
+            prompt: slot.prompt,
+            style: slot.style,
+            requestedRatio: slot.requestedRatio,
+            generateRatio: slot.generateRatio,
+            cropped: false,
+            fileRel: attempt.relative,
+            verdict: "error",
+            verdictSource: "generation",
+            reason: OPENROUTER_CREDIT_MESSAGE,
+          });
+          return;
+        }
+        if (attempt.error === "aborted" || genAbort.signal.aborted || jobStopped(jobId)) return;
+        if (attempt.error || !attempt.jpeg || !attempt.relative) {
+          consecutiveErrors += 1;
+          lastError = attempt.error ?? "Generation failed";
+          insertImage({
+            id: attempt.id,
+            jobId,
+            slotIndex: slot.index,
+            prompt: slot.prompt,
+            style: slot.style,
+            requestedRatio: slot.requestedRatio,
+            generateRatio: slot.generateRatio,
+            cropped: false,
+            fileRel: null,
+            verdict: "error",
+            verdictSource: "generation",
+            reason: lastError,
+          });
+          return;
+        }
+        consecutiveErrors = 0;
         if (manualCull(row)) {
           insertImage({
             id: attempt.id,
@@ -682,21 +919,8 @@ async function runJob(jobId: string): Promise<void> {
             reason: "Manual review",
             cullDefects: [],
           });
-          batchHadSuccess = true;
           return;
         }
-        const review = await reviewImage(
-          attempt.jpeg,
-          brief,
-          {
-            visualStyle: row.visual_style,
-            lighting: row.lighting,
-            framing: row.framing,
-            people: row.people,
-            copySpace: row.copy_space,
-          },
-          slot.prompt,
-        );
         insertImage({
           id: attempt.id,
           jobId,
@@ -707,63 +931,124 @@ async function runJob(jobId: string): Promise<void> {
           generateRatio: slot.generateRatio,
           cropped: attempt.cropped,
           fileRel: attempt.relative,
-          verdict: review.verdict,
-          verdictSource: "qa",
-          reason: review.verdict === "keep" ? "No problem found." : redactSecrets(review.reason),
-          cullDefects: review.verdict === "reject" ? review.defects : [],
+          verdict: "pending",
+          verdictSource: "pending",
+          reason: JUDGING_REASON,
+          cullDefects: [],
         });
-        batchHadSuccess = true;
+        if (jobStopped(jobId) || qaAbort.signal.aborted) {
+          settlePendingVerdict(attempt.id, {
+            verdict: "reject",
+            reason: STOPPED_QA_REASON,
+          });
+          return;
+        }
+        startQa(attempt.id, attempt.jpeg, row, slot.prompt);
       } catch (error) {
-        batchErrors += 1;
-        lastError = isOpenRouterCreditError(error)
-          ? OPENROUTER_CREDIT_MESSAGE
-          : clientError(error, "Generation failed");
+        consecutiveErrors += 1;
+        lastError = isOpenRouterCreditError(error) ? OPENROUTER_CREDIT_MESSAGE : clientError(error, "Generation failed");
         if (lastError === OPENROUTER_CREDIT_MESSAGE) creditStop = true;
-        insertImage({
-          id: attempt.id,
-          jobId,
-          slotIndex: slot.index,
-          prompt: slot.prompt,
-          style: slot.style,
-          requestedRatio: slot.requestedRatio,
-          generateRatio: slot.generateRatio,
-          cropped: attempt.cropped,
-          fileRel: attempt.relative,
-          verdict: "error",
-          verdictSource: "generation",
-          reason: lastError,
-        });
+      } finally {
+        inFlightGen -= 1;
+        reserved.delete(slot.index);
+        notify();
       }
-    };
-    try {
-      await Promise.all(slots.map((slot) => settleLane(slot)));
-    } finally {
-      if (abortControllers.get(jobId) === controller) abortControllers.delete(jobId);
-    }
+    })();
+    generations.add(task);
+    void task.finally(() => generations.delete(task));
+  }
 
-    if (jobStopped(jobId)) {
-      await finishAfterGeneration(jobId, "stopped");
-      return;
-    }
-    if (creditStop) {
-      updateJob(jobId, {
-        status: "failed",
-        error: OPENROUTER_CREDIT_MESSAGE,
-        pipelineStage: "generate",
+  function launch(): void {
+    while (!creditStop && !jobStopped(jobId) && consecutiveErrors < 3) {
+      const fresh = getJobRow(jobId);
+      if (!fresh || fresh.status !== "running") return;
+      const lanes = clampGenerationLanes(fresh.generation_lanes);
+      if (inFlightGen >= lanes) return;
+      const width = launchWidth({
+        lanes: fresh.generation_lanes,
+        keptCount: fresh.kept_count,
+        inFlightGenerations: inFlightGen,
+        inFlightQa,
+        targetCount: fresh.target_count,
+        attemptCount: fresh.attempt_count,
+        safetyCap: fresh.safety_cap,
       });
-      return;
-    }
-    if (batchHadSuccess) consecutiveErrors = 0;
-    else consecutiveErrors += batchErrors;
-    if (consecutiveErrors >= 3) {
-      updateJob(jobId, {
-        status: "failed",
-        error: lastError || "Generation failed",
-        pipelineStage: "generate",
+      if (width < 1) return;
+      const slots = selectGenerationSlots({
+        plan: readPlan(fresh),
+        images: listImages(jobId).map((image) => ({ slotIndex: image.slotIndex, verdict: image.verdict })),
+        width: 1,
+        reserved: [...reserved],
       });
-      return;
+      const slot = slots[0];
+      if (!slot) return;
+      startGen(slot);
     }
   }
+
+  try {
+    while (!creditStop && !jobStopped(jobId)) {
+      const fresh = getJobRow(jobId);
+      if (!fresh || fresh.status !== "running") break;
+      if (consecutiveErrors >= 3 && inFlightGen === 0 && inFlightQa === 0) break;
+      launch();
+      const needMore =
+        fresh.kept_count + inFlightGen + inFlightQa < fresh.target_count &&
+        fresh.attempt_count + inFlightGen < fresh.safety_cap;
+      if (inFlightGen === 0 && inFlightQa === 0 && !needMore) break;
+      if (inFlightGen === 0 && inFlightQa === 0 && needMore) {
+        let extended = false;
+        try {
+          extended = extensions < 40 && (await extendPlan(fresh));
+        } catch (error) {
+          if (isOpenRouterCreditError(error)) {
+            creditStop = true;
+            lastError = OPENROUTER_CREDIT_MESSAGE;
+            break;
+          }
+        }
+        if (!extended) break;
+        extensions += 1;
+        continue;
+      }
+      await waitTurn();
+    }
+    if (!jobStopped(jobId) && !creditStop) {
+      while ((inFlightGen > 0 || inFlightQa > 0) && !jobStopped(jobId) && !creditStop) {
+        launch();
+        if (inFlightGen === 0 && inFlightQa === 0) break;
+        await waitTurn();
+      }
+    }
+  } finally {
+    if (abortControllers.get(jobId) === genAbort) abortControllers.delete(jobId);
+    if (qaAbortControllers.get(jobId) === qaAbort) qaAbortControllers.delete(jobId);
+    if (jobWake.get(jobId) === notify) jobWake.delete(jobId);
+  }
+
+  if (jobStopped(jobId)) {
+    await Promise.allSettled([...generations]);
+    await finishStoppedJob(jobId);
+    return;
+  }
+  if (creditStop) {
+    updateJob(jobId, {
+      status: "failed",
+      error: OPENROUTER_CREDIT_MESSAGE,
+      pipelineStage: "generate",
+    });
+    return;
+  }
+  const finished = getJobRow(jobId);
+  if (consecutiveErrors >= 3 && finished && finished.kept_count < finished.target_count) {
+    updateJob(jobId, {
+      status: "failed",
+      error: lastError || "Generation failed",
+      pipelineStage: "generate",
+    });
+    return;
+  }
+  await finishAfterGeneration(jobId, "done");
 }
 
 type ImageProvider = NonNullable<ReturnType<typeof providerForModel>>;
@@ -864,11 +1149,12 @@ async function upscalePending(
       for (const result of results) {
         if (!result.error) {
           try {
-            publishAgencyJpeg(
+            const dest = publishAgencyJpeg(
               absoluteImagePath(result.task.agencyRel),
               agencyExportName({ index: result.task.exportIndex, title: result.task.meta.title }),
               getJobRow(jobId)?.output_folder || readLocalSettings().outputFolder,
             );
+            saveImageExportPath(result.task.imageId, dest);
             saveImageAgency(result.task.imageId, result.task.agencyRel);
             saveImageUpscaleStatus(result.task.imageId, "done");
             ok += 1;
@@ -920,7 +1206,6 @@ export async function upscaleKeptNow(jobId: string): Promise<void> {
   setJobUpscaleEnabled(jobId, true);
   if (row.status === "running" && (row.pipeline_stage === "generate" || row.pipeline_stage === "keyword")) return;
   updateJob(jobId, { pipelineStage: "export" });
-  batchDelivery.delete(jobId);
   await deliverBatch(jobId);
   if (!jobStopped(jobId)) updateJob(jobId, { pipelineStage: "done" });
 }
@@ -942,7 +1227,6 @@ export async function keywordKeptImages(jobId: string): Promise<void> {
       });
       return;
     }
-    if (!runningSet().has(jobId)) batchDelivery.delete(jobId);
     await deliverBatch(jobId);
   } finally {
     locks.delete(jobId);
