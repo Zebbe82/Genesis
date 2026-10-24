@@ -539,6 +539,12 @@ function previewImageId(jobId: string): string | null {
   return row?.id ?? null;
 }
 
+export function setJobUpscaleEnabled(id: string, enabled: boolean): void {
+  getDb()
+    .prepare("UPDATE jobs SET upscale_enabled = ?, updated_at = ? WHERE id = ?")
+    .run(enabled ? 1 : 0, now(), id);
+}
+
 export function setImageVerdict(
   imageId: string,
   verdict: "keep" | "reject",

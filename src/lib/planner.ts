@@ -184,9 +184,7 @@ export function buildPlan(options: {
   const startIndex = Math.max(0, Math.floor(options.startIndex ?? 0));
   const total = options.directText
     ? options.safetyCap
-    : variety <= 0
-      ? options.safetyCap
-      : Math.min(options.safetyCap, scenes.length);
+    : Math.min(options.safetyCap, Math.max(1, scenes.length));
 
   for (let offset = 0; offset < total; offset += 1) {
     const index = startIndex + offset;
@@ -196,7 +194,7 @@ export function buildPlan(options: {
     const choice = previewRatio(options.modelId, requestedRatio);
     const rawScene = options.directText
       ? options.directText
-      : ((variety <= 0 ? scenes[0] : scenes[offset]) ?? `A scene about ${theme}`);
+      : (scenes[offset] ?? scenes[0] ?? `A scene about ${theme}`);
     const illustrated = creative
       ? creative.visualStyle === "illustration" || creative.visualStyle === "render3d"
       : style === "illustration" || style === "render3d";

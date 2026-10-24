@@ -103,12 +103,33 @@ function readSidebar(): SidebarMemory {
   }
 }
 
+const VARIETY_STEPS = [
+  { value: 0, label: "Classic" },
+  { value: 0.35, label: "Varied" },
+  { value: 0.7, label: "Creative" },
+  { value: 1, label: "Weird / Paradox" },
+] as const;
+
+function snapVariety(value: number): number {
+  const span = Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
+  let best: number = VARIETY_STEPS[0].value;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const step of VARIETY_STEPS) {
+    const dist = Math.abs(step.value - span);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = step.value;
+    }
+  }
+  return best;
+}
+
 export function Studio({ jobId }: { jobId?: string }) {
   const router = useRouter();
   const [hydrated, setHydrated] = useState(false);
   const [themeIt, setThemeIt] = useState("Christmas");
   const [customPrompt, setCustomPrompt] = useState("");
-  const [variety, setVariety] = useState(1);
+  const [variety, setVariety] = useState(0);
   const [visualStyle, setVisualStyle] = useState<VisualStyle>("photo");
   const [lighting, setLighting] = useState<Lighting>("auto");
   const [framing, setFraming] = useState<Framing>("auto");
@@ -155,7 +176,7 @@ export function Studio({ jobId }: { jobId?: string }) {
     if (typeof memory.themeId === "string" && memory.themeId) setThemeIt(memory.themeId);
     if (typeof memory.customPrompt === "string") setCustomPrompt(memory.customPrompt);
     if (typeof memory.variety === "number" && Number.isFinite(memory.variety)) {
-      setVariety(Math.min(1, Math.max(0, memory.variety)));
+      setVariety(snapVariety(memory.variety));
     }
     if (memory.visualStyle) setVisualStyle(memory.visualStyle);
     if (memory.lighting) setLighting(memory.lighting);
@@ -471,28 +492,31 @@ export function Studio({ jobId }: { jobId?: string }) {
             />
             <p className="text-xs leading-5 text-neutral-400">
               {customTheme
-                ? variety <= 0.15
-                  ? "Low variety uses this text as the scene prompt."
-                  : "Every scene keeps this exact subject and role. Variety changes the action, setting, and mood."
+                ? variety < 0.5
+                  ? "Classic writes a different faithful scene for every image."
+                  : "Every scene keeps this subject. Higher variety may add playful or paradoxical situations."
                 : "A custom prompt locks that subject into every scene. Leave it blank and Genesis writes varied prompts on the theme."}
             </p>
           </Field>
           <div className="flex flex-col gap-1">
             <Label htmlFor="variety">Prompt variety</Label>
-            <input
+            <select
               id="variety"
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={variety}
+              className={fieldClass}
+              value={String(snapVariety(variety))}
               onChange={(event) => setVariety(Number(event.target.value))}
-              className="w-full accent-neutral-200"
-            />
-            <div className="flex justify-between text-xs text-neutral-500">
-              <span>Similar prompts</span>
-              <span>Maximum variety</span>
-            </div>
+            >
+              {VARIETY_STEPS.map((step) => (
+                <option key={step.value} value={step.value}>
+                  {step.label}
+                </option>
+              ))}
+            </select>
+            <p className="text-xs text-neutral-400">
+              {variety < 0.5
+                ? "Classic, realistic commercial scenes."
+                : "May generate weird, paradoxical, and humorous situations."}
+            </p>
           </div>
           <Field label="Visual style" htmlFor="visual-style">
             <select
@@ -759,7 +783,10 @@ export function Studio({ jobId }: { jobId?: string }) {
               </p>
               <p className="mt-1 text-xs leading-5 text-neutral-400">
                 {targetCount} good images · {model.name} · {lanes} {lanes === 1 ? "lane" : "lanes"}. Generation uses a safety cap of 3×.
-                Automatic culling uses a 2-of-3 jury, about {formatUsd(CULL_USD_PER_CHECK)} per check. Variety does not change the price.
+                {cullingMode === "manual"
+                  ? "Manual review (no AI QA cost)."
+                  : `QA culling uses Gemini 4 Argon, about ${formatUsd(CULL_USD_PER_CHECK)} per check.`}{" "}
+                Variety does not change the price.
               </p>
             </div>
           ) : null}
@@ -818,6 +845,7 @@ export function Studio({ jobId }: { jobId?: string }) {
             folder={folder}
             modelName={model?.name ?? ""}
             jobs={jobs}
+            upscaleEnabled={upscaleEnabled}
             onOpenFolder={(path) => void openFolder(path)}
           />
         )}
@@ -883,6 +911,7 @@ function Overview({
   folder,
   modelName,
   jobs,
+  upscaleEnabled,
   onOpenFolder,
 }: {
   theme: string;
@@ -896,6 +925,7 @@ function Overview({
   folder: string | null;
   modelName: string;
   jobs: JobSummary[];
+  upscaleEnabled: boolean;
   onOpenFolder: (path: string | null) => void;
 }) {
   const badges = [theme, visualStyle, lighting, framing, people, copySpace];
@@ -911,7 +941,9 @@ function Overview({
             <p className="text-sm text-neutral-300">{ratio} frame · {modelName}</p>
             {frame ? (
               <p className="text-base leading-6 text-white">
-                {frame.width} × {frame.height} px → {frame.upWidth} × {frame.upHeight} px ({frame.megapixels} MP) JPEG ready for agencies
+                {upscaleEnabled
+                  ? `${frame.width} × ${frame.height} px → ${frame.upWidth} × ${frame.upHeight} px (${frame.megapixels} MP) JPEG ready for agencies`
+                  : `${frame.width} × ${frame.height} px JPEG ready for agencies`}
               </p>
             ) : (
               <p className="text-sm text-red-300">Enter a valid aspect ratio.</p>
@@ -1002,6 +1034,8 @@ function BatchWorkspace({
   const [folder, setFolder] = useState<string | null>(null);
   const [inspectId, setInspectId] = useState<string | null>(null);
   const [inspectSize, setInspectSize] = useState<{ width: number; height: number } | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [upscalingNow, setUpscalingNow] = useState(false);
 
   const load = useCallback(async () => {
     const response = await fetch(`/api/jobs/${id}`, { cache: "no-store" });
@@ -1045,7 +1079,7 @@ function BatchWorkspace({
       stop = true;
       if (timer) clearTimeout(timer);
     };
-  }, [load]);
+  }, [load, refreshTick]);
 
   useEffect(() => {
     if (!inspectId) return;
@@ -1064,6 +1098,23 @@ function BatchWorkspace({
     });
     if (!response.ok) return;
     setJob((await response.json()) as JobView);
+    setRefreshTick((value) => value + 1);
+  }
+
+  async function setBatchUpscale(enabled: boolean, run: boolean) {
+    setUpscalingNow(true);
+    try {
+      const response = await fetch(`/api/jobs/${id}/upscale`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled, run }),
+      });
+      if (!response.ok) return;
+      setJob((await response.json()) as JobView);
+      setRefreshTick((value) => value + 1);
+    } finally {
+      setUpscalingNow(false);
+    }
   }
 
   async function keyword() {
@@ -1151,6 +1202,26 @@ function BatchWorkspace({
               onClick={() => void keyword()}
             >
               Send Kept Images to PhotoKeyworder & Export
+            </Button>
+          ) : null}
+          {(job.status === "running" && (job.pipelineStage === "generate" || job.pipelineStage === "keyword")) ? (
+            <label className="flex h-10 items-center gap-2 rounded-lg border border-neutral-600 px-3 text-sm text-neutral-100">
+              <Checkbox
+                checked={job.upscaleEnabled}
+                onCheckedChange={(checked) => void setBatchUpscale(checked === true, false)}
+              />
+              4x Upscale
+            </label>
+          ) : null}
+          {(job.status === "done" || job.status === "stopped") && !job.upscaleEnabled && kept.length > 0 ? (
+            <Button
+              id="upscale-now-button"
+              type="button"
+              className="h-10"
+              disabled={upscalingNow}
+              onClick={() => void setBatchUpscale(true, true)}
+            >
+              Upscale 4x Now
             </Button>
           ) : null}
           {job.status === "running" ? (

@@ -16,6 +16,9 @@ export function batchStepTitle(job: JobView): string {
   const keywording = job.pipelineStage === "keyword" || job.keywordStatus === "running";
   const exporting = job.pipelineStage === "export" || Boolean(job.upscale);
   if (keywording && job.keywordStatus !== "done") return "Step 2/3: Bulk Keywording (10x)";
+  if (job.upscale && job.upscale.total > 0) {
+    return "Step 3/3: Bulk 4x Upscaling";
+  }
   if (exporting && job.status !== "done") {
     return job.upscaleEnabled === false ? "Step 3/3: Exporting JPEGs" : "Step 3/3: Bulk 4x Upscaling";
   }
@@ -43,15 +46,16 @@ export function batchProgress(job: JobView, folder: string | null): { percent: n
   const upscaled = keptImages.filter((image) => image.agencyReady).length;
   const saved = upscaled;
   const rejectNote = rejected > 0 ? ` (${rejected} rejected)` : "";
-  const generating = job.status === "running";
+  const stillGenerating =
+    job.status === "running" && (job.pipelineStage === "generate" || !job.pipelineStage);
   const stopped = job.status === "stopped";
-  const generationDone = !generating && !stopped && job.keptCount >= job.targetCount;
+  const generationDone = !stillGenerating && !stopped && job.keptCount >= job.targetCount;
   const generationDetail = stopped
     ? "Batch stopped by user"
-    : generating
+    : stillGenerating
       ? `${job.keptCount} / ${job.targetCount} kept${rejectNote} — Generating...`
       : generationDone
-        ? `${job.targetCount} / ${job.targetCount} kept — Completed`
+        ? `${job.targetCount} / ${job.targetCount} kept — Done`
         : `${job.keptCount} / ${job.targetCount} kept${rejectNote} — ${job.status === "failed" ? "Stopped" : "Finished"}`;
 
   let keywordDetail = "Waiting for kept images";
@@ -68,7 +72,8 @@ export function batchProgress(job: JobView, folder: string | null): { percent: n
     keywordDetail = `${keyworded} / ${keptImages.length} keyworded`;
   }
 
-  let upscaleDetail = keptImages.length === 0 ? "Waiting for kept images" : `${upscaled} / ${keptImages.length} upscaled`;
+  const exportWord = job.upscaleEnabled === false ? "exported" : "upscaled";
+  let upscaleDetail = keptImages.length === 0 ? "Waiting for kept images" : `${upscaled} / ${keptImages.length} ${exportWord}`;
   let upscaleState: StageState = "wait";
   if (job.upscale && job.upscale.total > 0) {
     upscaleState = "run";
@@ -79,7 +84,7 @@ export function batchProgress(job: JobView, folder: string | null): { percent: n
         : `Upscaling image ${current} of ${job.upscale.total}...`;
   } else if (keptImages.length > 0 && upscaled >= keptImages.length) {
     upscaleState = "done";
-    upscaleDetail = `${upscaled} / ${keptImages.length} upscaled — Completed`;
+    upscaleDetail = `${upscaled} / ${keptImages.length} ${exportWord} — Completed`;
   } else if (upscaled > 0) {
     upscaleState = "run";
   }
@@ -105,7 +110,7 @@ export function batchProgress(job: JobView, folder: string | null): { percent: n
     percent,
     stepTitle: batchStepTitle(job),
     stages: [
-      { title: "Generation & QA Culling", detail: generationDetail, state: generating ? "run" : stopped ? "wait" : "done" },
+      { title: "Generation & QA Culling", detail: generationDetail, state: stillGenerating ? "run" : stopped ? "wait" : "done" },
       { title: "PhotoKeyworder Metadata", detail: keywordDetail, state: keywordState },
       { title: upscaleTitle, detail: upscaleDetail, state: upscaleState },
       { title: "Saved to Folder", detail: `${saved} / ${saveDenom} saved to ${place}`, state: saveState },

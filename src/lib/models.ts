@@ -12,51 +12,45 @@ export function attemptBudget(targetCount: number): number {
 
 /**
  * Chat model for brief parsing and prompt planning.
- * Vision QA uses Gemini 3.8 Flash when people may appear, and GPT-5.6 Luna for object-only batches.
+ * Vision QA uses Gemini 4 Argon first. Weaker models run only if Argon errors or is cut off.
  */
 export const CHAT_MODEL = "google/gemini-2.5-flash";
-export const CULL_MODEL_PREFERRED = "openai/gpt-5.6-luna";
-export const CULL_MODEL_LABEL = "GPT-5.6 Luna";
-export const GEMINI_CULL_LABEL = "Gemini 3.8 Flash";
+export const PRIMARY_CULL_MODEL = "google/gemini-4-argon";
+export const CULL_MODEL_PREFERRED = PRIMARY_CULL_MODEL;
+export const CULL_MODEL_LABEL = "Gemini 4 Argon";
+export const GEMINI_CULL_LABEL = "Gemini 4 Argon";
 
-/** Object and scene batches. Luna first, then Gemini 3.8 Flash, then Qwen3 VL. */
+/** Failover after Argon. A successful Argon verdict is never overruled by these. */
 export const CULL_MODEL_FALLBACKS = [
   "google/gemini-3.8-flash",
   "qwen/qwen3-vl-235b-a22b-instruct",
-] as const;
-
-export const OBJECT_CULL_CHAIN = [CULL_MODEL_PREFERRED, ...CULL_MODEL_FALLBACKS] as const;
-
-/**
- * Default judge when people is Auto or With People.
- * Gemini 3.8 Flash first, because smaller vision models miss extra or fused fingers.
- */
-export const PEOPLE_CULL_CHAIN = [
-  "google/gemini-3.8-flash",
   "openai/gpt-5.4-mini",
-  "qwen/qwen3-vl-235b-a22b-instruct",
   "openai/gpt-5.6-luna",
   "anthropic/claude-haiku-5.5",
 ] as const;
+
+export const OBJECT_CULL_CHAIN = [PRIMARY_CULL_MODEL, ...CULL_MODEL_FALLBACKS] as const;
+
+/** Same chain for people and object batches. Argon is always first. */
+export const PEOPLE_CULL_CHAIN = OBJECT_CULL_CHAIN;
 
 export function isNoPeople(people: string | null | undefined): boolean {
   return people === "none" || people === "no_people";
 }
 
-/** Auto and With People use Gemini. No People uses Luna. */
-export function cullChainFor(people: string | null | undefined): readonly string[] {
-  if (isNoPeople(people)) return OBJECT_CULL_CHAIN;
+/** Argon first for every people setting. The argument is kept for callers. */
+export function cullChainFor(_people: string | null | undefined): readonly string[] {
   return PEOPLE_CULL_CHAIN;
 }
 
-export function cullModelLabel(people: string | null | undefined): string {
-  return isNoPeople(people) ? CULL_MODEL_LABEL : GEMINI_CULL_LABEL;
+export function cullModelLabel(_people: string | null | undefined): string {
+  return GEMINI_CULL_LABEL;
 }
 /**
  * Published estimate for one culling look, not added to the image price.
- * GPT-5.6 Luna is about $0.20/M input and $1.20/M output, ~$0.0004 per check.
+ * Gemini 4 Argon is about $2/M input and $10/M output, ~$0.005 per check.
  */
-export const CULL_USD_PER_CHECK = 0.0004;
+export const CULL_USD_PER_CHECK = 0.005;
 export const DEFAULT_MODEL_ID = "black-forest-labs/flux-3-image-klein";
 
 export type StockModel = {

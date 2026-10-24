@@ -3,7 +3,7 @@ import { parseCreative } from "@/lib/creative";
 import { createJob, listJobSummaries } from "@/lib/db";
 import { MAX_TARGET, attemptBudget, resolveModelId } from "@/lib/models";
 import { buildPlan, clampVariety } from "@/lib/planner";
-import { DIRECT_VARIETY, SCENE_CHUNK, planThemeScenes } from "@/lib/scene-plan";
+import { SCENE_CHUNK } from "@/lib/scene-plan";
 import { startBlocker } from "@/lib/preflight";
 import { providerForModel } from "@/lib/providers";
 import { redactSecrets } from "@/lib/redact";
@@ -103,21 +103,15 @@ async function createBatch(request: Request) {
   }
 
   const safetyCap = attemptBudget(targetCount);
-  const variety = clampVariety(Number(body?.variety ?? 1));
+  const variety = clampVariety(Number(body?.variety ?? 0));
   const creative = parseCreative(body);
-  const direct = body?.customTheme === true && variety <= DIRECT_VARIETY;
-  const chunk = direct ? safetyCap : Math.min(SCENE_CHUNK, safetyCap);
-  const scenes = direct
-    ? [brief.themeEn]
-    : await planThemeScenes({ brief, count: chunk, variety, creative });
+  const chunk = Math.min(SCENE_CHUNK, safetyCap);
   const plan = buildPlan({
     brief,
     modelId: model.id,
     safetyCap: chunk,
-    scenes,
-    variety: direct ? 0 : variety,
+    variety,
     creative,
-    directText: direct ? brief.themeEn : undefined,
   });
   const settings = readLocalSettings();
   const outputFolder = settings.outputFolder;

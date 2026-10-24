@@ -80,17 +80,26 @@ function readScenes(text: string): string[] {
   }
 }
 
-function roleLockLine(subject: string): string {
+function roleLockLine(subject: string, variety: number): string {
   const role = subject.trim();
   if (!role) return "";
   const actor = role.match(ACTOR_WORD)?.[0];
+  const playful = variety >= 0.5;
   if (/\bchef\b/i.test(role)) {
     const cooking = actor
       ? `The ${actor} must be visibly present in every scene as the chef, actively cooking or interacting with pans, utensils, or ingredients. Never show a plate of food, a dish, or a kitchen without the ${actor}. Do not replace the ${actor} with a standalone human chef or a plate of food.`
-      : "Variety must come from the culinary action, dish, kitchen, mood, angle, or a comical kitchen predicament, such as flambéing a pan, kneading pizza dough, a sushi chef, a pastry chef dropping a cake, a street-food grill, or a stressed chef with burnt toast.";
+      : playful
+        ? "Variety must come from the culinary action, dish, kitchen, mood, and angle."
+        : "Vary the dish, kitchen, angle, and light. Keep every scene a normal commercial picture of this chef.";
     return `The user's subject and role are mandatory in every single scene: "${role}". Every scene must depict that exact subject and role. ${cooking} Never change "chef" into "biker", "DJ", or an unrelated profession.`;
   }
-  return `The user's subject and role are mandatory in every single scene: "${role}". Every scene must depict that exact subject and role. Variety must come from the action, setting, mood, angle, or a comical predicament. Never change that role into a different profession such as a biker, DJ, mechanic, or rockstar.`;
+  if (!playful) {
+    return `The user's subject and role are mandatory in every single scene: "${role}". Every scene must depict that exact subject and role. Each scene is a distinct realistic picture. Vary the angle, setting, and action. Do not add a comical predicament or an unrelated object.`;
+  }
+  if (variety < 0.85) {
+    return `The user's subject and role are mandatory in every single scene: "${role}". Every scene must depict that exact subject and role. Playful or humorous situations are allowed when this subject stays obvious. Never change that role into a different profession such as a biker, DJ, mechanic, or rockstar.`;
+  }
+  return `The user's subject and role are mandatory in every single scene: "${role}". Every scene must depict that exact subject and role. Weird, paradoxical, and humorous situations are allowed. Objects stay physically supported and structurally coherent. Never change that role into a different profession such as a biker, DJ, mechanic, or rockstar.`;
 }
 
 /** Round-robin mix so one model's voice cannot fill the whole batch. */
@@ -118,16 +127,18 @@ export function scenePlannerSystem(variety: number, creative?: CreativeControls,
         ? "Every scene is a 3D stylized studio render with modeled geometry, not a real-world photograph. Do not mention a camera, a lens, a photograph, photographic lighting, depth of field, or a DSLR. Name the 3D render look in every scene."
         : "Subject, action, setting, light, and camera belong to the same moment.";
   const share = twistShare(variety);
-  const lock = roleLockLine(subject);
+  const lock = roleLockLine(subject, variety);
   const varietyLine =
     variety <= 0.15
-      ? "Variety at or below 0.15 means classic, literal commercial scenes only. Do not add ironic, humorous, or out-of-season twists."
-      : lock
-        ? "Keep the same subject and role in every scene. Vary the action, setting, mood, and angle. Do not repeat an angle already used."
-        : `Mix about ${Math.round((1 - share) * 100)}% classic commercial scenes with about ${Math.round(share * 100)}% bold, quirky, ironic, humorous, paradoxical, and out-of-context stock concepts for this exact theme. Unexpected occupations, the wrong season, a paradoxical location, burnout, and visual gags are allowed. Do not repeat an angle already used.`;
+      ? "Classic variety. Every scene is a different authentic commercial picture of this exact theme. Vary the dish, angle, setting, light, and subject so the batch is not one repeated sentence. Zero weird, paradoxical, ironic, or out-of-context twists."
+      : variety < 0.5
+        ? "Varied commercial stock. Use a broader range of realistic settings, activities, and compositions. Every scene stays normal and plausible. No weird, paradoxical, or out-of-context twists. Each scene is distinct."
+        : variety < 0.85
+          ? `Creative variety. Mix about ${Math.round((1 - share) * 100)}% classic commercial scenes with about ${Math.round(share * 100)}% playful, ironic, or humorous situations that are still clearly this theme. Do not replace the theme with an unrelated subject.`
+          : `Weird and paradoxical variety is requested. About ${Math.round(share * 100)}% of scenes may be bold, humorous, ironic, and out of context. Objects must stay physically supported and structurally coherent. The theme must still be recognizable.`;
   return `Return JSON only. No markdown. {"scenes":["one sentence","another sentence"]}
 Every scene is one coherent commercial microstock picture about the requested theme.
-Every scene must contain the exact theme words given by the user.
+Every scene must be visually recognizable as the theme, and must contain the theme words because the picture is actually about them.
 ${medium}
 ${varietyLine}
 ${lock}
@@ -200,7 +211,7 @@ Already used angles, do not repeat: ${avoided.length > 0 ? avoided.join(" | ") :
             models: [model, ...SCENE_WRITER_FALLBACKS],
             temperature: sceneTemperature(variety),
             timeoutMs: 45_000,
-            system: scenePlannerSystem(variety, input.creative, lock),
+            system: scenePlannerSystem(variety, input.creative, subject),
             user,
           }),
         ),

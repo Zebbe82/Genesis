@@ -57,23 +57,17 @@ const CHRISTMAS_SCENES = [
  */
 const SITUATION_PATTERNS = [
   "A quiet sunlit morning centered on {theme}",
-  "A rain-streaked afternoon whose subject is {theme}",
+  "A rain-streaked window with {theme} still the subject",
   "A blue-hour moment arranged around {theme}",
   "A tidy studio sweep with {theme} as the only subject",
   "A weekend market stall devoted to {theme}",
-  "A late-night pause whose focus is {theme}",
-  "A windswept outdoor path featuring {theme}",
-  "A calm reading corner arranged around {theme}",
   "A bright storefront display of {theme}",
   "A misty dawn scene featuring {theme}",
   "A festive table setting whose focus is {theme}",
-  "A travel afternoon whose subject stays {theme}",
-  "A snow-dusted doorway scene about {theme}",
   "A warm lamp-lit evening centered on {theme}",
-  "A breezy balcony moment with {theme}",
-  "A busy midday queue whose subject is {theme}",
-  "A spare gallery wall featuring {theme}",
-  "A garden path in full bloom with {theme}",
+  "A close overhead view of {theme}",
+  "A side-angle view of {theme} on a clean surface",
+  "Another authentic setting where {theme} is unmistakable",
 ];
 
 /** Professions the fallback must never invent when the user named a different role. */
@@ -114,44 +108,41 @@ export function enforceSubject(scene: string, lock: string): string {
 }
 
 /** Share of quirky scenes. Zero at or below 0.25, about 0.55 at variety 1. */
+/** Quirky share. Zero through Varied (below 0.5), partial at Creative, 0.55 at Weird. */
 export function twistShare(variety: number): number {
-  if (!(variety > 0.25)) return 0;
-  const span = Math.min(1, variety);
-  return Math.round((((span - 0.25) / 0.75) * 0.55) * 1000) / 1000;
+  if (!(variety >= 0.5)) return 0;
+  if (variety < 0.85) return 0.35;
+  return 0.55;
 }
 
 /** Coherent scenes for any other theme. The theme is the subject, not a second random object. */
 const GENERIC_PATTERNS = [
-  "A family meal centered on {theme}",
+  "A clear commercial view centered on {theme}",
+  "A styled tabletop whose only subject is {theme}",
   "A shop window display devoted to {theme}",
-  "A person in profile spending time with {theme}, face fully visible",
-  "Morning preparation of {theme} before guests arrive",
-  "An outdoor path leading toward {theme}",
+  "Morning light on a clean surface arranged as {theme}",
+  "An overhead view of {theme} with only props that belong to it",
+  "A close detail of {theme}",
+  "A wide view of a place that is unmistakably about {theme}",
+  "A cultural variation of {theme} using only objects that belong to it",
+  "A festive arrangement that a viewer would name as {theme}",
+  "A bright appetizing presentation of {theme}",
+  "A tidy interior where {theme} is the obvious subject",
+  "A market display selling {theme}",
+  "A still life of {theme} on linen",
+  "A family meal centered on {theme}",
   "Staff presenting {theme} to one customer",
-  "Children observing {theme} from a short distance, faces fully visible",
   "A shelf arranged only around {theme}",
-  "Evening street activity gathered around {theme}",
-  "A picnic cloth holding {theme}",
-  "A kitchen counter during honest preparation of {theme}",
-  "A front door welcoming guests with {theme}",
-  "A market stall selling {theme}",
   "A living-room corner devoted to {theme}",
-  "Linen holding nothing except {theme}",
-  "A garden bed where {theme} is the planting",
-  "A workstation organized around {theme}",
-  "A hotel lobby moment whose subject is {theme}",
-  "A classroom demonstration whose subject is {theme}",
   "A bakery counter offering {theme}",
-  "A park bench scene whose subject is {theme}",
-  "A rainy doorway where people wait with {theme}",
   "A sunlit studio sweep whose only subject is {theme}",
-  "A neighborhood bakery queue formed for {theme}",
-  "A bedside table whose only object group is {theme}",
-  "A ferry deck whose view is about {theme}",
-  "A library table whose reading matter is {theme}",
-  "A sports field sideline whose focus is {theme}",
-  "A sunrise balcony whose subject is {theme}",
-  "A workshop bench whose project is {theme}",
+  "A side-angle commercial frame of {theme}",
+  "A blue-hour commercial frame of {theme}",
+  "A lamp-lit commercial frame of {theme}",
+  "A second table styling of {theme}",
+  "A third angle of {theme} in a clean setting",
+  "A simple honest preparation of {theme}",
+  "A finished serving of {theme} ready for a guest",
 ];
 
 function scenesFrom(lines: readonly string[]): ThemeScene[] {
@@ -188,7 +179,7 @@ export function assembleThemeScenes(input: {
   const theme = lock || input.themeEn.trim() || "the subject";
   const variety = Number.isFinite(input.variety) ? Math.min(1, Math.max(0, input.variety)) : 1;
   const local = scenesForTheme(theme).map((item) => item.scene);
-  const width = variety <= 0 ? 1 : Math.max(1, Math.round(1 + (local.length - 1) * variety));
+  const width = variety <= 0 ? local.length : Math.max(1, Math.round(1 + (local.length - 1) * variety));
   const classic = local.slice(0, width);
   const twists = twistShare(variety) > 0 ? variedSituations(theme) : [];
   const mixed: string[] = input.drafts.map((scene) => withTheme(scene, theme));

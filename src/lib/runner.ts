@@ -16,6 +16,7 @@ import {
   saveImageKeywords,
   saveImageUpscaleStatus,
   savePlan,
+  setJobUpscaleEnabled,
   updateJob,
 } from "./db";
 import { generationTier, getModel } from "./models";
@@ -320,7 +321,7 @@ async function exportKeptFiles(jobId: string, upscaleEnabled: boolean): Promise<
         description: image.description ?? image.title,
         keywords: image.keywords ?? [],
       });
-      if (image.agencyReady) return;
+      if (image.agencyReady && image.upscaleStatus !== "skipped") return;
       const stored = getImageRow(image.id);
       if (!stored?.file_rel) return;
       tasks.push({
@@ -404,8 +405,7 @@ async function settleDelivery(jobId: string): Promise<void> {
 async function extendPlan(row: JobRow): Promise<boolean> {
   const plan = readPlan(row);
   if (plan.length >= row.safety_cap) return false;
-  const variety = plan.find((slot) => typeof slot.variety === "number")?.variety ?? 1;
-  if (!(variety > 0)) return false;
+  const variety = plan.find((slot) => typeof slot.variety === "number")?.variety ?? 0;
   const count = Math.min(SCENE_CHUNK, row.safety_cap - plan.length);
   if (count < 1) return false;
   const brief = readBrief(row);
@@ -483,9 +483,44 @@ export function resumeInterruptedJobs(): void {
   }
 }
 
+/** Creative and Weird plans are written inside the job so Start Batch can open at once. */
+async function primeCreativeScenes(row: JobRow): Promise<void> {
+  const plan = readPlan(row);
+  const variety = plan.find((slot) => typeof slot.variety === "number")?.variety ?? 0;
+  if (variety < 0.5) return;
+  const count = Math.min(SCENE_CHUNK, row.safety_cap);
+  if (count < 1) return;
+  const brief = readBrief(row);
+  const creative = parseCreative({
+    visualStyle: row.visual_style,
+    lighting: row.lighting,
+    framing: row.framing,
+    people: row.people,
+    copySpace: row.copy_space,
+  });
+  const scenes = await planThemeScenes({
+    brief,
+    count,
+    variety,
+    creative,
+    avoid: plan.map((slot) => slot.prompt.slice(0, 180)),
+  });
+  if (scenes.length < 1) return;
+  const next = buildPlan({
+    brief,
+    modelId: row.model_id,
+    safetyCap: count,
+    scenes,
+    variety,
+    creative,
+  });
+  if (next.length > 0) savePlan(row.id, next);
+}
+
 async function runJob(jobId: string): Promise<void> {
   let consecutiveErrors = 0;
   let extensions = 0;
+  let scenesPrimed = false;
 
   while (true) {
     const row = getJobRow(jobId);
@@ -496,6 +531,17 @@ async function runJob(jobId: string): Promise<void> {
       return;
     }
     if (row.status !== "running") return;
+    if (!scenesPrimed) {
+      scenesPrimed = true;
+      try {
+        await primeCreativeScenes(row);
+      } catch (error) {
+        if (isOpenRouterCreditError(error)) {
+          updateJob(jobId, { status: "failed", error: OPENROUTER_CREDIT_MESSAGE, pipelineStage: "generate" });
+          return;
+        }
+      }
+    }
     if (row.simulation) {
       updateJob(jobId, {
         status: "failed",
@@ -561,35 +607,24 @@ async function runJob(jobId: string): Promise<void> {
     const model = getModel(row.model_id);
     const controller = new AbortController();
     abortControllers.set(jobId, controller);
-    let attempts: { slot: (typeof slots)[number]; attempt: Awaited<ReturnType<typeof generateAttempt>> }[] = [];
-    try {
-      attempts = await Promise.all(
-        slots.map(async (slot) => ({
-          slot,
-          attempt: await generateAttempt({
-            jobId,
-            provider,
-            modelId: row.model_id,
-            prompt: slot.prompt,
-            aspectRatio: explicitAspectRatio(slot.generateRatio),
-            requestedRatio: slot.requestedRatio,
-            resolution: generationTier(model),
-            quality: model?.quality,
-            longSide: clampLongSide(row.long_side),
-            signal: controller.signal,
-          }),
-        })),
-      );
-    } finally {
-      if (abortControllers.get(jobId) === controller) abortControllers.delete(jobId);
-    }
     let batchErrors = 0;
     let batchHadSuccess = false;
     let lastError = "";
     let creditStop = false;
-    for (const item of attempts) {
-      const slot = item.slot;
-      const attempt = item.attempt;
+    const settleLane = async (slot: (typeof slots)[number]) => {
+      if (creditStop || jobStopped(jobId)) return;
+      const attempt = await generateAttempt({
+        jobId,
+        provider,
+        modelId: row.model_id,
+        prompt: slot.prompt,
+        aspectRatio: explicitAspectRatio(slot.generateRatio),
+        requestedRatio: slot.requestedRatio,
+        resolution: generationTier(model),
+        quality: model?.quality,
+        longSide: clampLongSide(row.long_side),
+        signal: controller.signal,
+      });
       if (attempt.error === OPENROUTER_CREDIT_MESSAGE) {
         creditStop = true;
         lastError = OPENROUTER_CREDIT_MESSAGE;
@@ -607,9 +642,9 @@ async function runJob(jobId: string): Promise<void> {
           verdictSource: "generation",
           reason: OPENROUTER_CREDIT_MESSAGE,
         });
-        continue;
+        return;
       }
-      if (attempt.error === "aborted") continue;
+      if (attempt.error === "aborted") return;
       if (attempt.error || !attempt.jpeg || !attempt.relative) {
         batchErrors += 1;
         lastError = attempt.error ?? "Generation failed";
@@ -627,7 +662,7 @@ async function runJob(jobId: string): Promise<void> {
           verdictSource: "generation",
           reason: lastError,
         });
-        continue;
+        return;
       }
 
       try {
@@ -644,11 +679,11 @@ async function runJob(jobId: string): Promise<void> {
             fileRel: attempt.relative,
             verdict: "keep",
             verdictSource: "generation",
-            reason: "Ready for review.",
+            reason: "Manual review",
             cullDefects: [],
           });
           batchHadSuccess = true;
-          continue;
+          return;
         }
         const review = await reviewImage(
           attempt.jpeg,
@@ -699,6 +734,11 @@ async function runJob(jobId: string): Promise<void> {
           reason: lastError,
         });
       }
+    };
+    try {
+      await Promise.all(slots.map((slot) => settleLane(slot)));
+    } finally {
+      if (abortControllers.get(jobId) === controller) abortControllers.delete(jobId);
     }
 
     if (jobStopped(jobId)) {
@@ -871,6 +911,18 @@ async function upscalePending(
     endUpscale(jobId);
   }
   return { ok, failed, lastError };
+}
+
+/** Turn 4x on for a finished batch and export the kept files again at 4x. */
+export async function upscaleKeptNow(jobId: string): Promise<void> {
+  const row = getJobRow(jobId);
+  if (!row) return;
+  setJobUpscaleEnabled(jobId, true);
+  if (row.status === "running" && (row.pipeline_stage === "generate" || row.pipeline_stage === "keyword")) return;
+  updateJob(jobId, { pipelineStage: "export" });
+  batchDelivery.delete(jobId);
+  await deliverBatch(jobId);
+  if (!jobStopped(jobId)) updateJob(jobId, { pipelineStage: "done" });
 }
 
 export async function keywordKeptImages(jobId: string): Promise<void> {

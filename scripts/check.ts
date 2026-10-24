@@ -305,13 +305,17 @@ const similarBrief = {
   noText: true,
   notes: [],
 };
-for (const slot of buildPlan({
+const classicSlots = buildPlan({
   brief: similarBrief,
   modelId: "black-forest-labs/flux-3-image-klein",
   safetyCap: 4,
   variety: 0,
-})) {
-  assert.match(slot.prompt, new RegExp(hero.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+});
+assert.equal(classicSlots.length, 4);
+assert.equal(new Set(classicSlots.map((slot) => slot.prompt)).size, 4);
+for (const slot of classicSlots) {
+  assert.match(slot.prompt, /Christmas/);
+  assert.equal(/\b(suitcase|ferry|attic|workshop)\b/i.test(slot.prompt), false);
 }
 const spreadPlan = buildPlan({
   brief: { ...similarBrief, photoCount: 8, ratios: [{ ratio: "3:2", count: 8 }] },
@@ -456,7 +460,7 @@ const progress = batchProgress(
   },
   null,
 );
-assert.equal(progress.stages[0]?.detail, "6 / 6 kept — Completed");
+assert.equal(progress.stages[0]?.detail, "6 / 6 kept — Done");
 assert.equal(progress.stages[1]?.detail, "Keywording image 4 of 6...");
 assert.equal(progress.stages[2]?.detail, "Upscaling image 2 of 6...");
 assert.equal(progress.stages[3]?.detail, "2 / 6 saved to D:\\Stock\\Christmas");
@@ -669,13 +673,19 @@ const inspector = holisticInspectorPrompt(
 assert.match(inspector, /does NOT support its weight/);
 assert.match(inspector, /The image is a realistic photograph instead of the requested illustration/);
 assert.match(inspector, /Visible person or hand in a No People batch/);
-assert.match(inspector, /NEVER reject an image because its scenario is quirky/);
+assert.equal(/NEVER reject an image because its scenario is quirky/.test(inspector), false);
+assert.match(inspector, /scene_inventory/);
+assert.match(inspector, /physical_and_anatomical_check/);
+assert.ok(inspector.indexOf("scene_inventory") < inspector.indexOf('"keep"'));
+assert.match(inspector, /center of mass/);
+assert.match(inspector, /closed cap, cork, lid/);
+assert.equal(inspector.includes("Santa on a motorcycle"), false);
 assert.equal(inspector.includes("Santa on a motorcycle"), false);
 assert.equal(inspector.includes("Intended scene"), false);
 assert.equal(/at a glance/i.test(inspector), false);
 assert.equal(/normal viewing size/i.test(inspector), false);
 assert.match(inspector, /Natural perspective occlusion with normal finger joints is a PERFECT hand/);
-assert.match(inspector, /"keep": boolean/);
+assert.match(inspector, /"keep":false/);
 assert.match(inspector, /Carefully inspect every visible hand, face, object, and utensil/);
 assert.match(inspector, /tines on both ends/);
 assert.match(inspector, /Animal paws, fur, fabric folds, shadows, leaves, food shapes, and cutlery handles or tines are NOT human hands or people/);
@@ -896,22 +906,19 @@ assert.equal(attemptBudget(1), 11);
 assert.equal(attemptBudget(25), 75);
 assert.equal(attemptBudget(500), 1500);
 assert.deepEqual([...cullChainFor("auto")], [
+  "google/gemini-4-argon",
   "google/gemini-3.8-flash",
-  "openai/gpt-5.4-mini",
   "qwen/qwen3-vl-235b-a22b-instruct",
+  "openai/gpt-5.4-mini",
   "openai/gpt-5.6-luna",
   "anthropic/claude-haiku-5.5",
 ]);
 assert.deepEqual([...cullChainFor("with")], [...cullChainFor("auto")]);
 assert.deepEqual([...cullChainFor("with_people")], [...cullChainFor("auto")]);
-assert.deepEqual([...cullChainFor("none")], [
-  "openai/gpt-5.6-luna",
-  "google/gemini-3.8-flash",
-  "qwen/qwen3-vl-235b-a22b-instruct",
-]);
+assert.deepEqual([...cullChainFor("none")], [...cullChainFor("auto")]);
 assert.deepEqual([...cullChainFor("no_people")], [...cullChainFor("none")]);
-assert.equal(cullModelLabel("auto"), "Gemini 3.8 Flash");
-assert.equal(cullModelLabel("none"), "GPT-5.6 Luna");
+assert.equal(cullModelLabel("auto"), "Gemini 4 Argon");
+assert.equal(cullModelLabel("none"), "Gemini 4 Argon");
 assert.match(cullChecklistPrompt(), /HAND & FINGER ANATOMY INSPECTION/);
 assert.match(cullChecklistPrompt(), /MUST be "reject"/);
 assert.equal(
@@ -926,12 +933,16 @@ assert.equal(
   interpretReview('{"verdict":"keep","reason":"A person or a hand is visible in the frame."}')?.reason,
   CLEAR_KEEP_REASON,
 );
-assert.equal(CULL_MODEL_PREFERRED, "openai/gpt-5.6-luna");
+assert.equal(CULL_MODEL_PREFERRED, "google/gemini-4-argon");
 assert.deepEqual([...CULL_MODEL_FALLBACKS], [
   "google/gemini-3.8-flash",
   "qwen/qwen3-vl-235b-a22b-instruct",
+  "openai/gpt-5.4-mini",
+  "openai/gpt-5.6-luna",
+  "anthropic/claude-haiku-5.5",
 ]);
-assert.equal(CULL_USD_PER_CHECK, 0.0004);
+assert.equal(CULL_USD_PER_CHECK, 0.005);
+assert.equal(displayedReason({ verdict: "keep", verdictSource: "generation", reason: "Ready for review." }), "Manual review");
 assert.equal(MODELS.length, 8);
 assert.equal(MODELS[0]?.id, DEFAULT_MODEL_ID);
 for (const model of MODELS) {
@@ -942,7 +953,7 @@ for (const model of MODELS) {
 assert.equal(formatUsd(0.007), "$0.007");
 assert.equal(formatUsd(0.008), "$0.008");
 assert.equal(formatUsd(0.039), "$0.039");
-assert.equal(formatUsd(0.0004), "$0.0004");
+assert.equal(formatUsd(0.005), "$0.005");
 assert.equal(
   modelMenuLabel(getModel("black-forest-labs/flux-3-image-klein")!),
   "FLUX 3 Klein · ~$0.008",
@@ -954,7 +965,7 @@ assert.equal(
 const fluxCost = estimateCost(DEFAULT_MODEL_ID, 25);
 assert.equal(fluxCost.perImage, 0.008);
 assert.equal(fluxCost.usd, 25 * 3 * 0.008);
-assert.equal(fluxCost.cullPerCheck, 0.0004);
+assert.equal(fluxCost.cullPerCheck, 0.005);
 assert.equal(estimateCost("google/gemini-2.5-flash-image", 10).perImage, 0.039);
 assert.equal(outputResolution("1.5K"), "1.5K");
 assert.throws(() => outputResolution("2K"));
