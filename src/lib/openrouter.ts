@@ -1,6 +1,6 @@
-import { CHAT_MODEL, PEOPLE_CULL_CHAIN, cullChainFor } from "./models";
+import { CHAT_MODEL, PEOPLE_CULL_CHAIN, cullChainFor, generationTier, getModel } from "./models";
 import { redactSecrets } from "./redact";
-import { explicitAspectRatio } from "./ratios";
+import { explicitAspectRatio, nearestRatio } from "./ratios";
 
 const API = "https://openrouter.ai/api/v1";
 
@@ -72,11 +72,12 @@ type ChatContent =
       | { type: "image_url"; image_url: { url: string; detail?: "high" | "low" | "auto" } }
     >;
 
+/** Cheap models still in the lineup. Each retry uses that model's own ratio and resolution. */
 export const IMAGE_FAILOVER_MODELS = [
-  "black-forest-labs/flux-3-image-klein",
-  "black-forest-labs/flux.2-klein-4b",
-  "bytedance-seed/seedream-5-0-flash",
   "krea/krea-2-medium-turbo",
+  "qwen/qwen-image-2.1-turbo",
+  "openai/gpt-image-2.5-sunburst",
+  "sourceful/riverflow-v2.5-fast",
 ] as const;
 
 /** Planning and metadata failover. QA itself uses cullChainFor, which depends on people. */
@@ -268,13 +269,20 @@ export async function generateImage(options: {
   quality?: string;
   signal?: AbortSignal;
 }): Promise<Buffer> {
-  const aspectRatio = explicitAspectRatio(options.aspectRatio);
-  const resolution = outputResolution(options.resolution);
+  const requestedAspect = explicitAspectRatio(options.aspectRatio);
   const chain = [options.modelId, ...IMAGE_FAILOVER_MODELS.filter((id) => id !== options.modelId)];
   for (const modelId of chain) {
+    const model = getModel(modelId);
+    const useRequested = modelId === options.modelId || !model;
+    const aspectRatio =
+      useRequested || !model
+        ? requestedAspect
+        : explicitAspectRatio(nearestRatio(requestedAspect, model.aspectRatios));
+    const resolution = outputResolution(useRequested || !model ? options.resolution : generationTier(model));
+    const quality = useRequested || !model ? options.quality : model.quality;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        return await generateImageOnce({ ...options, modelId, aspectRatio, resolution });
+        return await generateImageOnce({ ...options, modelId, aspectRatio, resolution, quality });
       } catch (error) {
         if (isAbortError(error) || isOpenRouterCreditError(error)) throw error;
         const message = error instanceof Error ? error.message : "";
@@ -286,14 +294,13 @@ export async function generateImage(options: {
   throw new Error(TEMPORARY_PROVIDER_MESSAGE);
 }
 
-/** Refuses a 2K or 4K tier. The long side is applied later with sharp, capped at 1500. */
+/** Accepts only a tier the current image endpoints list. 1.5K is not one of them. */
 export function outputResolution(value: string | undefined): string | undefined {
   if (!value?.trim()) return undefined;
   const tier = value.trim();
-  if (/^(2k|4k)$/i.test(tier)) {
-    throw new Error("This control does not generate at 2K.");
-  }
-  return tier;
+  if (/^512$/i.test(tier)) return "512";
+  if (/^(1k|2k|4k)$/i.test(tier)) return tier.toUpperCase();
+  throw new Error("This control does not generate at that resolution.");
 }
 
 export const OPENROUTER_CREDIT_MESSAGE =

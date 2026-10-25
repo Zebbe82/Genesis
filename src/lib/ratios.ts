@@ -8,7 +8,7 @@ export const PRESET_RATIOS = [
   "5:2",
 ] as const;
 
-/** Long side the user can choose. The file never goes past 1500, and this control never asks for 2K. */
+/** Long side the user can choose. The delivered file never goes past 1500. */
 export const MIN_LONG_SIDE = 1200;
 export const MAX_LONG_SIDE = 1500;
 export const DEFAULT_LONG_SIDE = 1200;

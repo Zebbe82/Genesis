@@ -37,6 +37,7 @@ import {
   imageRetryDelayMs,
   providerBackoffMs,
   openRouterAuthFailure,
+  IMAGE_FAILOVER_MODELS,
   openRouterCreditMessage,
   outputResolution,
 } from "../src/lib/openrouter";
@@ -137,19 +138,21 @@ assert.equal(rockets.illustrationCount, 12);
 assert.deepEqual(rockets.ratios, [{ ratio: "16:9", count: 12 }]);
 assert.match(rockets.themeEn.toLowerCase(), /rocket/);
 
-const wide = previewRatio("openai/gpt-5-image-mini", "32:9");
+const wide = previewRatio("google/gemini-2.5-flash-image", "32:9");
 assert.equal(wide.generated, "21:9");
 assert.equal(wide.far, true);
 assert.equal(wide.crop, true);
-const fiveTwo = previewRatio("black-forest-labs/flux-3-image-klein", "5:2");
+const fiveTwo = previewRatio("openai/gpt-image-2.5-sunburst", "5:2");
 assert.equal(fiveTwo.generated, "21:9");
 assert.equal(fiveTwo.far, false);
-const square = previewRatio("recraft/recraft-v4.1-flash", "1:1");
+const square = previewRatio("recraft/recraft-v4.1", "1:1");
 assert.equal(square.crop, false);
+const kreaWide = previewRatio("krea/krea-2-medium-turbo", "21:9");
+assert.equal(kreaWide.generated, "16:9");
 
 const plan = buildPlan({
   brief: christmas,
-  modelId: "black-forest-labs/flux-3-image-klein",
+  modelId: DEFAULT_MODEL_ID,
   safetyCap: 24,
 });
 assert.equal(plan.length, 24);
@@ -186,7 +189,7 @@ assert.equal(
 );
 const fingers = interpretReview('{"verdict":"reject","reason":"extra fingers on the left hand"}');
 assert.equal(fingers?.verdict, "reject");
-assert.equal(fingers?.reason, "There are extra or missing fingers.");
+assert.equal(fingers?.reason, "Extra fingers on the left hand.");
 const loose = interpretReview('{"verdetto":"scarta","motivo":"La mano ha sei dita."}');
 assert.equal(loose?.verdict, "reject");
 assert.equal(loose?.reason, "There are extra or missing fingers.");
@@ -236,7 +239,7 @@ const offTheme = interpretReview(
   '{"verdict":"reject","reason":"The image is off-theme and not about the theme"}',
 );
 assert.equal(offTheme?.verdict, "reject");
-assert.match(offTheme?.reason ?? "", /requested theme/);
+assert.equal(offTheme?.reason, "The image is off-theme and not about the theme.");
 assert.equal(offTheme?.defects[0]?.id, "tema");
 const misplaced = interpretReview(
   '{"verdict":"reject","reason":"A beach umbrella is out of place on the dining table"}',
@@ -254,12 +257,20 @@ const batonEnglish = interpretReview(
   '{"verdict":"reject","reason":"the conductor baton is floating in front of the music stand"}',
 );
 assert.equal(batonEnglish?.verdict, "reject");
-assert.equal(batonEnglish?.reason, baton);
+assert.equal(batonEnglish?.reason, "The conductor baton is floating in front of the music stand.");
 const piano = interpretReview(
   '{"verdict":"reject","reason":"the piano black keys do not follow the real pattern"}',
 );
 assert.equal(piano?.verdict, "reject");
-assert.equal(piano?.reason, "The piano's black keys do not follow the real pattern.");
+assert.equal(piano?.reason, "The piano black keys do not follow the real pattern.");
+const argonSentence = "The dropper bottle hangs in mid-air while the hand holds only the cap.";
+const argonKept = interpretReview(
+  `{"scene_inventory":"Fingers show through the yellow glass and the bottle looks floating.","physical_and_anatomical_check":"The bottle is floating with no support.","keep":false,"defect":"floating","reason":"${argonSentence}"}`,
+);
+assert.equal(argonKept?.verdict, "reject");
+assert.equal(argonKept?.reason, argonSentence);
+assert.equal(argonKept?.reason.includes("extra or missing fingers"), false);
+assert.equal(argonKept?.reason.includes("does not rest on the surface"), false);
 assert.equal(engineFileRel("jobs/a/img.jpg"), "jobs/a/img-engine.jpg");
 assert.equal(engineFileRel("jobs/a/img-agency.jpg").includes("4x"), false);
 assert.equal(currentUpscale("upscale-bar"), null);
@@ -272,6 +283,7 @@ assert.equal(currentUpscale("upscale-bar"), null);
 assert.equal(/verdetto incompleto|cernita non riuscita/i.test(CLEAR_KEEP_REASON), false);
 
 assert.equal(generationTier(getModel(DEFAULT_MODEL_ID)), "1K");
+assert.equal(DEFAULT_MODEL_ID, "krea/krea-2-medium-turbo");
 assert.equal(resolveModelId("black-forest-labs/flux-3-image"), DEFAULT_MODEL_ID);
 assert.equal(resolveModelId(DEFAULT_MODEL_ID), DEFAULT_MODEL_ID);
 assert.equal(compoundKeywordsValue(false), "0");
@@ -313,7 +325,7 @@ const similarBrief = {
 };
 const classicSlots = buildPlan({
   brief: similarBrief,
-  modelId: "black-forest-labs/flux-3-image-klein",
+  modelId: DEFAULT_MODEL_ID,
   safetyCap: 4,
   variety: 0,
 });
@@ -325,7 +337,7 @@ for (const slot of classicSlots) {
 }
 const spreadPlan = buildPlan({
   brief: { ...similarBrief, photoCount: 8, ratios: [{ ratio: "3:2", count: 8 }] },
-  modelId: "black-forest-labs/flux-3-image-klein",
+  modelId: DEFAULT_MODEL_ID,
   safetyCap: 8,
   variety: 1,
 });
@@ -380,7 +392,7 @@ const lockedPlan = buildPlan({
     noText: true,
     notes: [],
   },
-  modelId: "black-forest-labs/flux-3-image-klein",
+  modelId: DEFAULT_MODEL_ID,
   safetyCap: 2,
   variety: 1,
   creative: {
@@ -421,7 +433,7 @@ const progress = batchProgress(
       noText: true,
       notes: [],
     },
-    modelId: "black-forest-labs/flux-3-image-klein",
+    modelId: DEFAULT_MODEL_ID,
     modelName: "FLUX 3 Klein",
     autoKeyword: true,
     safetyCap: 18,
@@ -484,7 +496,7 @@ const illustratedPlan = buildPlan({
     noText: true,
     notes: [],
   },
-  modelId: "black-forest-labs/flux-3-image-klein",
+  modelId: DEFAULT_MODEL_ID,
   safetyCap: 2,
   variety: 1,
   creative: {
@@ -691,6 +703,12 @@ assert.equal(inspector.includes("Intended scene"), false);
 assert.equal(/at a glance/i.test(inspector), false);
 assert.equal(/normal viewing size/i.test(inspector), false);
 assert.match(inspector, /Natural perspective occlusion with normal finger joints is a PERFECT hand/);
+assert.match(inspector, /perspective foreshortening/i);
+assert.match(inspector, /optical refraction/);
+assert.match(inspector, /thumb on the outer side/);
+assert.match(inspector, /orphan hand/);
+assert.match(inspector, /screen faces the empty side of the desk/);
+assert.match(inspector, /Default to keep/);
 assert.match(inspector, /"keep":false/);
 assert.match(inspector, /Carefully inspect every visible hand, face, object, and utensil/);
 assert.match(inspector, /tines on both ends/);
@@ -764,7 +782,7 @@ assert.equal(needsPeopleConfirmation("auto", { keep: false, defect: "people", re
 assert.equal(resolveNoPeopleConfirmation(lunaHand!, geminiClear!).verdict, "keep");
 assert.equal(resolveNoPeopleConfirmation(lunaHand!, geminiHand!).verdict, "reject");
 assert.equal(resolveNoPeopleConfirmation(lunaHand!, null).verdict, "reject");
-assert.equal(getModel("recraft/recraft-v4.1-flash")?.role, "photo");
+assert.equal(getModel("recraft/recraft-v4.1")?.role, "photo");
 const pourPlan = buildPlan({
   brief: {
     themeIt: "colazione",
@@ -777,7 +795,7 @@ const pourPlan = buildPlan({
     noText: true,
     notes: [],
   },
-  modelId: "black-forest-labs/flux-3-image-klein",
+  modelId: DEFAULT_MODEL_ID,
   safetyCap: 24,
   variety: 1,
   scenes: [
@@ -937,18 +955,29 @@ assert.match(directPlan[0]?.prompt ?? "", /^ceramic mugs on linen/);
 assert.match(directPlan[1]?.prompt ?? "", /^ceramic mugs on linen/);
 assert.match(directPlan[0]?.prompt ?? "", /No people/);
 assert.match(directPlan[0]?.prompt ?? "", /copy space/i);
-assert.equal(getModel("recraft/recraft-v4.1-flash")?.usdPerImage, 0.007);
-assert.equal(getModel("black-forest-labs/flux-3-image-klein")?.usdPerImage, 0.008);
-assert.equal(generationTier(getModel("black-forest-labs/flux-3-image-klein")), "1K");
-assert.equal(getModel("openai/gpt-5-image-mini")?.usdPerImage, 0.012);
-assert.equal(getModel("black-forest-labs/flux.2-klein-4b")?.usdPerImage, 0.014);
+assert.equal(getModel("openai/gpt-image-2.5-sunburst")?.usdPerImage, 0.009);
 assert.equal(getModel("krea/krea-2-medium-turbo")?.usdPerImage, 0.015);
-assert.equal(getModel("bytedance-seed/seedream-5-0-flash")?.usdPerImage, 0.018);
-assert.equal(generationTier(getModel("bytedance-seed/seedream-5-0-flash")), "1K");
+assert.equal(generationTier(getModel("krea/krea-2-medium-turbo")), "1K");
 assert.equal(getModel("qwen/qwen-image-2.1-turbo")?.usdPerImage, 0.018);
+assert.equal(generationTier(getModel("qwen/qwen-image-2.1-turbo")), "2K");
+assert.equal(getModel("qwen/qwen-image-3")?.usdPerImage, 0.03);
+assert.equal(generationTier(getModel("qwen/qwen-image-3")), "2K");
+assert.equal(generationTier(getModel("bytedance-seed/seedream-5-0-lite")), "2K");
+assert.equal(generationTier(getModel("sourceful/riverflow-v2.5-fast")), undefined);
+assert.equal(generationTier(getModel("x-ai/grok-imagine-image-2.0")), undefined);
 assert.equal(getModel("google/gemini-2.5-flash-image")?.name, "Nano Banana");
 assert.equal(getModel("google/gemini-2.5-flash-image")?.usdPerImage, 0.039);
 assert.equal(getModel("google/gemini-2.5-flash-image")?.priceIsEstimate, true);
+assert.equal(getModel("google/gemini-3.1-flash-image")?.name, "Nano Banana 2");
+assert.deepEqual(getModel("krea/krea-2-medium-turbo")?.aspectRatios, [
+  "1:1",
+  "4:3",
+  "3:2",
+  "16:9",
+  "4:5",
+  "2:3",
+  "9:16",
+]);
 assert.equal(MAX_TARGET, 1000);
 assert.equal(attemptBudget(1), 11);
 assert.equal(attemptBudget(25), 75);
@@ -991,33 +1020,54 @@ assert.deepEqual([...CULL_MODEL_FALLBACKS], [
 ]);
 assert.equal(CULL_USD_PER_CHECK, 0.005);
 assert.equal(displayedReason({ verdict: "keep", verdictSource: "generation", reason: "Ready for review." }), "Manual review");
-assert.equal(MODELS.length, 8);
-assert.equal(MODELS[0]?.id, DEFAULT_MODEL_ID);
+assert.equal(MODELS.length, 11);
+assert.equal(MODELS[0]?.id, "openai/gpt-image-2.5-sunburst");
+assert.equal(MODELS[1]?.id, DEFAULT_MODEL_ID);
+for (let index = 1; index < MODELS.length; index += 1) {
+  assert.ok((MODELS[index - 1]?.usdPerImage ?? 0) <= (MODELS[index]?.usdPerImage ?? 0));
+}
 for (const model of MODELS) {
   assert.equal(model.aspectRatios.includes("auto"), false);
-  assert.notEqual(generationTier(model), "2K");
-  assert.notEqual(generationTier(model), "4K");
+  assert.equal(model.aspectRatios.some((ratio) => ratio.includes(".")), false);
+  assert.ok(model.speed === "Fast" || model.speed === "Medium" || model.speed === "Slow");
+  const tier = generationTier(model);
+  if (tier) assert.match(tier, /^(1K|2K|4K)$/);
 }
-assert.equal(formatUsd(0.007), "$0.007");
-assert.equal(formatUsd(0.008), "$0.008");
+for (const id of IMAGE_FAILOVER_MODELS) {
+  assert.ok(getModel(id), id);
+}
+assert.equal(formatUsd(0.009), "$0.009");
+assert.equal(formatUsd(0.015), "$0.015");
+assert.equal(formatUsd(0.03), "$0.030");
+assert.equal(formatUsd(0.06), "$0.060");
+assert.equal(formatUsd(0.069), "$0.069");
 assert.equal(formatUsd(0.039), "$0.039");
 assert.equal(formatUsd(0.005), "$0.005");
 assert.equal(
-  modelMenuLabel(getModel("black-forest-labs/flux-3-image-klein")!),
-  "FLUX 3 Klein · ~$0.008",
+  modelMenuLabel(getModel("krea/krea-2-medium-turbo")!),
+  "Krea 2 Medium Turbo · Fast · ~$0.015",
+);
+assert.equal(
+  modelMenuLabel(getModel("qwen/qwen-image-2.1-turbo")!),
+  "Qwen Image 2.1 Turbo · Fast · $0.018",
 );
 assert.equal(
   modelMenuLabel(getModel("google/gemini-2.5-flash-image")!),
-  "Nano Banana · ~$0.039",
+  "Nano Banana · Fast · ~$0.039",
 );
-const fluxCost = estimateCost(DEFAULT_MODEL_ID, 25);
-assert.equal(fluxCost.perImage, 0.008);
-assert.equal(fluxCost.usd, 25 * 3 * 0.008);
-assert.equal(fluxCost.cullPerCheck, 0.005);
+assert.equal(
+  modelMenuLabel(getModel("microsoft/mai-image-2.6")!),
+  "Microsoft MAI-Image 2.6 · Slow · ~$0.039",
+);
+const kreaCost = estimateCost(DEFAULT_MODEL_ID, 25);
+assert.equal(kreaCost.perImage, 0.015);
+assert.equal(kreaCost.usd, 25 * 3 * 0.015);
+assert.equal(kreaCost.cullPerCheck, 0.005);
 assert.equal(estimateCost("google/gemini-2.5-flash-image", 10).perImage, 0.039);
-assert.equal(outputResolution("1.5K"), "1.5K");
-assert.throws(() => outputResolution("2K"));
-assert.throws(() => outputResolution("4K"));
+assert.equal(outputResolution("1K"), "1K");
+assert.equal(outputResolution("2K"), "2K");
+assert.equal(outputResolution("4K"), "4K");
+assert.throws(() => outputResolution("1.5K"));
 assert.match(openRouterAuthFailure(401, "User not found.") ?? "", /rejected the API key/);
 assert.equal(openRouterAuthFailure(200, ""), null);
 assert.equal(photoKeyworderAuthFailure(401, "Invalid API key."), PHOTOKEYWORDER_INVALID_KEY);
@@ -1099,7 +1149,7 @@ async function main() {
   assert.equal(imageProviders().length, 1);
   assert.equal(imageProviders()[0]?.id, "openrouter");
   assert.equal(imageProviders()[0]?.secretField, "openrouter");
-  assert.equal(imageProviders()[0]?.models.length, 8);
+  assert.equal(imageProviders()[0]?.models.length, 11);
   assert.deepEqual(readLocalSettings(), { outputFolder: null, compoundKeywords: false, upscaleEnabled: true, cullingMode: "auto" });
   const exportDir = fs.mkdtempSync(path.join(os.tmpdir(), "lotto-export-"));
   const savedSettings = updateLocalSettings({ outputFolder: exportDir, compoundKeywords: false });
@@ -1138,7 +1188,7 @@ async function main() {
   assert.throws(() => publishAgencyJpeg(sourceJpeg, "001.jpg"), /not the agency file/);
   await assert.rejects(() =>
     imageProvider().generate({
-      modelId: "black-forest-labs/flux-3-image-klein",
+      modelId: DEFAULT_MODEL_ID,
       prompt: "a quiet market stall",
       aspectRatio: "auto",
     }),
@@ -1180,7 +1230,7 @@ async function main() {
     orderText: "100 immagini di Natale",
     targetCount: 100,
     brief: christmas,
-    modelId: "black-forest-labs/flux-3-image-klein",
+    modelId: DEFAULT_MODEL_ID,
     autoKeyword: true,
     safetyCap: 3,
     simulation: false,

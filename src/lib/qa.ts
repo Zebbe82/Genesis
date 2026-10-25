@@ -193,25 +193,27 @@ export function holisticInspectorPrompt(
   const topicLine = topic ? `Requested topic: ${topic}. A buyer searching for this topic must recognize it in the picture.` : "";
   return `You are a senior Adobe Stock and Shutterstock inspector. Look at the picture the way a person does, and decide only after you have described it. Carefully inspect every visible hand, face, object, and utensil. Return JSON only, with keys in this exact order:
 {"scene_inventory":"What subjects, objects, and surfaces are actually visible.","physical_and_anatomical_check":"nothing, or the specific impossibility or mismatch.","keep":false,"defect":"none"|"anatomy"|"floating"|"integrity"|"style_mismatch"|"people"|"theme"|"other","reason":"One complete English sentence (10-22 words)."}
-Write scene_inventory first, then physical_and_anatomical_check, and only then keep, defect, and reason. keep is true only when physical_and_anatomical_check found no impossibility and no mismatch. If that check names any impossibility or mismatch, keep must be false.
+Write scene_inventory first, then physical_and_anatomical_check, and only then keep, defect, and reason. keep is true only when physical_and_anatomical_check found no impossibility and no mismatch. Perspective foreshortening, glass refraction, and a normal human pose are not impossibilities. If that check names a real impossibility or mismatch, keep must be false. Default to keep unless a human stock buyer would immediately spot a genuine AI defect.
 reason is one complete English sentence of 10 to 22 words. Never stop mid-sentence.
 You do not receive the generation scene. You receive only the requested topic, the visual style, and the people rule. Do not invent a scene prompt, and do not excuse a picture because a hidden prompt might have asked for it.
 
-1. scene_inventory. Describe only what is in the frame: the subjects, the objects, and the surfaces they meet, including table edges, walls, floors, counters, and the background. Count the people. Say where every visible hand, arm, leg, and head sits. Name any liquid, flame, smoke, taut line, and readable text. Do not decide yet.
+1. scene_inventory. First note the camera angle (eye-level, overhead / top-down flat-lay, or close-up) and what the subjects are doing. Then describe only what is in the frame: the subjects, the objects, and the surfaces they meet, including table edges, walls, floors, counters, and the background. Count the people. Say where every visible hand, arm, leg, and head sits. Name any liquid, flame, smoke, taut line, and readable text. Do not decide yet.
+Perspective foreshortening and glass refraction are not defects. In an overhead / top-down shot, an open laptop screen viewed from above naturally looks like a thin tilted strip along the bottom edge of the keyboard. That is normal perspective foreshortening, not a backwards or incomplete laptop. Fingers seen through a colored glass bottle are normal optical refraction, not deformed fingers. A raised hand with the palm facing the camera naturally has the thumb on the outer side. Do not invent a left/right thumb-side error when a hand has five normal, well-formed fingers. Two people lying side by side with their inner arms resting next to each other is a normal pose.
 
 2. physical_and_anatomical_check. Apply ordinary real-world laws to every element you just listed. Write "nothing" only when every law below holds. Otherwise name the break.
-Anatomical ownership and structure. Every visible hand, arm, leg, or head must connect to one specific body. A person has two hands and two arms. A limb that connects to nobody, or an extra limb when that body already has its pair, is a defect. Fused, extra, or deformed fingers and impossible joints are defects. A hand holding a cup, handle, pan, utensil, or viewed from the side naturally shows only 3 or 4 visible fingers because the thumb or other fingers are occluded behind the object. Natural perspective occlusion with normal finger joints is a PERFECT hand — KEEP IT (keep: true). Do NOT reject a normal grip as "missing fingers". Animal paws, fur, fabric folds, shadows, leaves, food shapes, and cutlery handles or tines are NOT human hands or people. Only reject for people or anatomy when an unmistakable human body part or human hand is clearly visible.
-Support, boundaries, and gravity. For every object, find the surface under it and compare the object's base and center of mass with that surface's real edge. If the surface ends before the object ends, and the overhang has nothing under it, the object is unsupported. A brush, spoon, stick, or utensil touching an object only from above or the side does NOT support its weight. Legs, feet, and brackets must actually meet the surface below them. An object fixed to a vertical wall with no shelf or support that can hold it, or a support that stops in empty air, is unsupported. A solid object with nothing under it and nobody holding it is floating.
+Anatomical ownership and structure. Every visible hand, arm, leg, or head must connect to one specific body. A person has two hands and two arms. A limb that connects to nobody, or an extra limb when that body already has its pair, is a defect. Fused, extra, or deformed fingers and impossible joints are defects. A hand holding a cup, handle, pan, utensil, or viewed from the side naturally shows only 3 or 4 visible fingers because the thumb or other fingers are occluded behind the object. Natural perspective occlusion with normal finger joints is a PERFECT hand — KEEP IT (keep: true). Do NOT reject a normal grip as "missing fingers". Animal paws, fur, fabric folds, shadows, leaves, food shapes, and cutlery handles or tines are NOT human hands or people. Only reject for people or anatomy when an unmistakable human body part or human hand is clearly visible. Reject a person with three arms or three hands, or a disembodied orphan hand on a desk when that person's two hands are already visible elsewhere. Clearly fused, melted, or extra fingers are defects. Five normal, well-formed fingers are not.
+Support, boundaries, and gravity. For every object, find the surface under it and compare the object's base and center of mass with that surface's real edge. If the surface ends before the object ends, and the overhang has nothing under it, the object is unsupported. A brush, spoon, stick, or utensil touching an object only from above or the side does NOT support its weight. Legs, feet, and brackets must actually meet the surface below them. An object fixed to a vertical wall with no shelf or support that can hold it, or a support that stops in empty air, is unsupported. A bowl bolted directly to a wall, or a tray leg floating above the counter, is unsupported. An object hanging past a table edge over empty floor space is unsupported. A solid object with nothing under it and nobody holding it is floating. A bottle or other object floating in mid-air while the hand only holds the pulled-out dropper cap above it is floating.
+Functional scene logic. Reject a person holding or looking at a desktop monitor whose screen faces the empty side of the desk away from them. Reject a laptop that is only a keyboard base with no screen lid attached at all. An open laptop seen from above, with the screen foreshortened into a thin strip, is complete and is a keep.
 Equilibrium and tilt. An unheld rigid object cannot lean or tilt so that its center of mass falls outside its base of support unless a visible prop, hand, or brace is holding it up. Every object resting on the same surface must share one gravity and one perspective. A vessel lying on its side cannot behave as if it were upright.
-Liquid physics and sealed containers. Liquid in a stationary, untouched vessel rests level with gravity. It does not splash, swirl, or climb the wall on its own, and it does not stay sideways in a tilted or lying vessel. Liquid cannot pour, spray, or pass through a closed cap, cork, lid, or solid wall.
-Causal origin and object geometry. A pour, stream, flame, smoke plume, or taut line must start at a real source in the right place: an open container, spout, wick, or anchor that is actually there and aimed at it. A phenomenon that begins in empty space, or from the outside of a closed vessel, has no source. Inspect cutlery, utensils, tools, and vessels from end to end. MUST REJECT any object with duplicated or mirrored functional ends or a missing handle: a fork with prongs or tines on both ends (two toothed ends and no handle), a spoon with bowls on both ends, a knife with blades on both ends, a brush or pen with tips on both ends, or a cup or mug with malformed or merged double handles. Reject unreadable text or watermarks. An object that does not belong with the subject, and makes the picture about something else, is a mismatch.
+Liquid physics and sealed containers. Liquid in a stationary, untouched vessel rests level with gravity. It does not splash, swirl, or climb the wall on its own, and it does not stay sideways in a tilted or lying vessel. Liquid cannot pour, spray, or pass through a closed cap, cork, lid, or solid wall. Liquid pouring from thin air, or spraying through a closed cork, has no source.
+Causal origin and object geometry. A pour, stream, flame, smoke plume, or taut line must start at a real source in the right place: an open container, spout, wick, or anchor that is actually there and aimed at it. A phenomenon that begins in empty space, or from the outside of a closed vessel, has no source. Inspect cutlery, utensils, tools, and vessels from end to end. MUST REJECT any object with duplicated or mirrored functional ends or a missing handle: a fork with prongs or tines on both ends (two toothed ends and no handle), a spoon with bowls on both ends, a knife with blades on both ends, a brush or pen with tips on both ends, a balloon with two functional ends, or a cup or mug with malformed or merged double handles. Reject unreadable text or watermarks. An object that does not belong with the subject, and makes the picture about something else, is a mismatch.
 Topic, medium, and people. A viewer who was told only the requested topic must be able to name that topic from the picture. An unusual or playful situation is acceptable when the topic is still what the picture is about. A picture that is really some other subject is a mismatch.
 ${styleLine}
 ${peopleLine}
 ${topicLine}
 ${foodLine}
 
-3. keep, defect, and reason. Set these only after scene_inventory and physical_and_anatomical_check are written. defect is "none" when keep is true. Otherwise use "anatomy", "floating", "integrity", "style_mismatch", "people", "theme", or "other". reason states the break in one sentence of 10 to 22 words.`.replace(/\n{3,}/g, "\n").trim();
+3. keep, defect, and reason. Set these only after scene_inventory and physical_and_anatomical_check are written. Default to keep. Set "keep": true unless there is a genuine, unmistakable AI defect that a human stock buyer would immediately spot. A normal human pose is a keep. defect is "none" when keep is true. Otherwise use "anatomy", "floating", "integrity", "style_mismatch", "people", "theme", or "other". reason states the break in one complete English sentence of 10 to 22 words.`.replace(/\n{3,}/g, "\n").trim();
 }
 
 /** User text for the judge. Visual style, people, and the requested topic only. */
@@ -326,12 +328,13 @@ function tidy(value: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-/** A sentence a customer can read. Defect keywords become one clear English sentence. */
+/**
+ * A finished English sentence is kept as written.
+ * Keyword maps are not applied here. Callers use them only when this returns null.
+ */
 export function plainCustomerReason(raw: string): string | null {
   const text = tidy(raw);
-  if (text.length < 8 || isParserMiss(text)) return null;
-  const mapped = englishDefect(text);
-  if (mapped) return mapped;
+  if (text.length < 8 || isParserMiss(text) || isDanglingReason(text)) return null;
   if (ENGLISH_OR_FIELD.test(text) && !/\b(the|a|an|is|are|has|with)\b/i.test(text)) return null;
   if (!/\b(the|a|an|is|are|has|have|with|on|of|and|this|there)\b/i.test(text)) return null;
   return /[.!?]$/.test(text) ? text : `${text}.`;
@@ -450,7 +453,10 @@ function defectsFromRecord(record: Record<string, unknown> | null, fallback: str
     if (!module) continue;
     const written = typeof fields.reason === "string" ? fields.reason : fallback;
     if (UNSURE.test(written)) continue;
-    const reason = plainCustomerReason(written) ?? englishDefect(written) ?? (plainCustomerReason(fallback) ? fallback : null);
+    const reason =
+      (!isDanglingReason(written) ? plainCustomerReason(written) : null) ??
+      englishDefect(written) ??
+      (plainCustomerReason(fallback) ? fallback : null);
     if (!reason || isParserMiss(reason)) continue;
     found.push({ id: module.id, title: module.title, reason });
   }
@@ -460,7 +466,6 @@ function defectsFromRecord(record: Record<string, unknown> | null, fallback: str
 function decide(
   verdict: "keep" | "reject" | null,
   reason: string,
-  fullText: string,
   options?: { defect?: string; style?: string; schemaKeep?: boolean },
 ): { verdict: "keep" | "reject"; reason: string } | null {
   if (verdict === "keep") {
@@ -472,11 +477,15 @@ function decide(
   if (UNSURE.test(reason) && !isDanglingReason(reason) && !namedDefect) {
     return { verdict: "keep", reason: CLEAR_KEEP_REASON };
   }
-  const customer = plainCustomerReason(reason) ?? englishDefect(reason) ?? englishDefect(fullText);
-  if (customer && !isDanglingReason(customer) && !isParserMiss(customer)) {
-    return { verdict: "reject", reason: customer };
+  const finished = plainCustomerReason(reason);
+  if (finished && !isParserMiss(finished)) {
+    return { verdict: "reject", reason: finished };
   }
-  if (options?.schemaKeep || options?.defect || isDanglingReason(reason) || isDanglingReason(customer ?? "")) {
+  const mapped = englishDefect(reason);
+  if (mapped && !isDanglingReason(mapped) && !isParserMiss(mapped)) {
+    return { verdict: "reject", reason: mapped };
+  }
+  if (options?.schemaKeep || options?.defect || isDanglingReason(reason)) {
     return { verdict: "reject", reason: completeDefectSentence(options?.defect ?? "", options?.style) };
   }
   return null;
@@ -528,7 +537,7 @@ export function interpretReview(text: string, context?: ReviewContext): ReviewRe
     fromWhole?.rest ||
     "";
 
-  const decided = decide(verdict, reason, source, {
+  const decided = decide(verdict, reason, {
     defect,
     style: context?.style,
     schemaKeep: fromKeep != null,
