@@ -99,7 +99,8 @@ import {
 } from "../src/lib/settings";
 import { simulateImage } from "../src/lib/simulate";
 import { ILLUSTRATION_LOCK, parseCreative, stripPhotoLanguage } from "../src/lib/creative";
-import { clearSceneMemory, DIRECT_VARIETY, interleaveScenes, rememberedScenes, rememberScenes, SCENE_WRITER_MODELS, scenePlannerSystem, sceneTemperature } from "../src/lib/scene-plan";
+import { clearSceneMemory, DIRECT_VARIETY, interleaveScenes, rememberedScenes, rememberScenes, SCENE_WRITER_MODELS, scenePlannerSystem, sceneTemperature, shouldPlanFreshScenes, usesExactPrompt } from "../src/lib/scene-plan";
+import { SIMILAR_THRESHOLD, visualPrint, visualSimilarity } from "../src/lib/series-similarity";
 import { DESTINATION_REQUIRED } from "../src/lib/user-messages";
 import { categorySubject, coreSubject, CUSTOM_THEME, lottoSubject, stockBrief, themeChoices, wantsIllustration } from "../src/lib/themes";
 import { assembleThemeScenes, enforceSubject, scenesForTheme, twistShare } from "../src/lib/theme-scenes";
@@ -393,6 +394,7 @@ for (const item of christmasScenes) {
   assert.match(item.scene, /Christmas/);
   assert.equal(/\b(violin|umbrella|telescope|hammer|suitcase|apron)\b/i.test(item.scene), false);
 }
+assert.equal(/gingerbread cookies baking|wreath on a front door|snowy cabin exterior/i.test(christmasScenes.map((item) => item.scene).join("\n")), false);
 const dogScenes = scenesForTheme("a dog");
 assert.equal(dogScenes.length >= 25, true);
 for (const item of dogScenes) assert.match(item.scene, /a dog/);
@@ -651,9 +653,17 @@ assert.deepEqual(
 rememberScenes("chef cat", ["chef cat flambéing a pan in a bright kitchen"]);
 assert.equal(rememberedScenes("chef cat").some((scene) => /flambéing|flambeing/i.test(scene)), true);
 clearSceneMemory();
-assert.equal(sceneTemperature(0.2), 0.55);
-assert.equal(sceneTemperature(0.5), 0.55);
-assert.equal(sceneTemperature(1), 0.85);
+assert.equal(sceneTemperature(0), 0.75);
+assert.equal(sceneTemperature(0.2), 0.78);
+assert.equal(sceneTemperature(0.5), 0.83);
+assert.equal(sceneTemperature(1), 0.9);
+assert.equal(shouldPlanFreshScenes(0, false), true);
+assert.equal(shouldPlanFreshScenes(0.33, false), true);
+assert.equal(shouldPlanFreshScenes(0, true), false);
+assert.equal(usesExactPrompt({ themeEn: "a red cup", notes: ["a red cup"] }, 0), true);
+assert.equal(usesExactPrompt({ themeEn: "Christmas", notes: [] }, 0), false);
+assert.equal(usesExactPrompt({ themeEn: "a cat — chef", notes: ["chef"] }, 0), false);
+assert.match(scenePlannerSystem(0, parseCreative({ visualStyle: "photo" }), "Christmas"), /gingerbread|wreath|snowy cabin/i);
 const foodPlan = buildPlan({
   brief: stockBrief({ themeIt: "Food & Drink", customPrompt: "", targetCount: 4, ratio: "3:2" }),
   modelId: DEFAULT_MODEL_ID,
@@ -1070,10 +1080,12 @@ const mjLogic = createRequire(import.meta.url)("../desktop/midjourney-logic.js")
   SUBMIT_GAP_MS: number;
   PAGE_PROBE: string;
   classifySession: (input: { cookies?: Array<string | { name: string }>; page?: { url?: string; title?: string; prompt?: boolean; avatar?: boolean; userId?: string; signIn?: boolean } | null }) => { connected: boolean; ready: boolean };
-  createJobBook: () => { ids: string[]; jobs: Record<string, { urls: Record<string, string>; state: string }> };
+  createJobBook: () => { ids: string[]; jobs: Record<string, { urls: Record<string, string>; state: string; prompt?: string }> };
   createSubmitLock: (gapMs?: number) => { run: <T>(task: () => Promise<T>) => Promise<T> };
   ingest: (book: { ids: string[]; jobs: Record<string, { urls: Record<string, string>; state: string }> }, text: string) => { ids: string[] };
   newJobIds: (before: readonly string[], seen: readonly string[]) => string[];
+  claimNewJob: (options: { known?: readonly string[]; claimed?: readonly string[]; book: { ids: string[]; jobs: Record<string, { prompt?: string }> }; prompt?: string }) => string;
+  imageCandidates: (jobId: string, hinted?: readonly string[]) => string[][];
   fullImageUrls: (jobId: string) => string[];
   isFullImageUrl: (url: string) => boolean;
   isJobDone: (job: { urls?: Record<string, string>; state?: string } | null) => boolean;
@@ -1110,7 +1122,8 @@ assert.equal(
 );
 assert.equal(mjLogic.isFullImageUrl("https://cdn.midjourney.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/0_0.jpeg"), true);
 assert.equal(mjLogic.isFullImageUrl("https://cdn.midjourney.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/grid.png"), false);
-assert.equal(mjLogic.isFullImageUrl("https://cdn.midjourney.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/0_0_640_N.webp"), false);
+assert.equal(mjLogic.isFullImageUrl("https://cdn.midjourney.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/0_0_640_N.webp"), true);
+assert.equal(mjLogic.isFullImageUrl("https://cdn.midjourney.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/0_0_2048_N.webp"), true);
 const oldId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 const newId = "11111111-2222-3333-4444-555555555555";
 const book = mjLogic.createJobBook();
@@ -1126,6 +1139,36 @@ mjLogic.ingest(
 );
 assert.deepEqual(mjLogic.newJobIds(before, book.ids), [newId]);
 assert.equal(mjLogic.isJobDone(book.jobs[newId]), true);
+const noise = "99999999-9999-9999-9999-999999999999";
+const jobA = "aaaaaaaa-1111-2222-3333-444444444444";
+const jobB = "bbbbbbbb-1111-2222-3333-444444444444";
+const multi = mjLogic.createJobBook();
+mjLogic.ingest(
+  multi,
+  JSON.stringify({
+    user_id: noise,
+    analytics: noise,
+    jobs: [
+      {
+        id: jobA,
+        current_status: "completed",
+        prompt: "red cup on a wooden table",
+        image_paths: [`https://cdn.midjourney.com/${jobA}/0_0_640_N.webp`],
+      },
+      { id: jobB, event_type: "running", full_command: "blue mug on a windowsill" },
+    ],
+  }),
+);
+assert.equal(multi.ids.includes(noise), false);
+assert.equal(multi.jobs[jobA].state, "completed");
+assert.match(multi.jobs[jobA].urls["0"], /640_N/);
+assert.equal(multi.jobs[jobB].state, "running");
+assert.equal(mjLogic.isJobDone(multi.jobs[jobA]), false);
+assert.equal(mjLogic.claimNewJob({ known: [], claimed: [], book: multi, prompt: "blue mug on a windowsill --ar 3:2" }), jobB);
+assert.equal(mjLogic.claimNewJob({ known: [jobB], claimed: [jobB], book: multi, prompt: "red cup on a wooden table" }), jobA);
+const sized = mjLogic.imageCandidates(jobA, [`https://cdn.midjourney.com/${jobA}/0_0_640_N.webp`]);
+assert.equal(sized[0][0], `https://cdn.midjourney.com/${jobA}/0_0.jpeg`);
+assert.ok(sized[0].indexOf(`https://cdn.midjourney.com/${jobA}/0_0_2048_N.webp`) < sized[0].indexOf(`https://cdn.midjourney.com/${jobA}/0_0_640_N.webp`));
 assert.deepEqual(mjLogic.fullImageUrls(newId), [0, 1, 2, 3].map((index) => `https://cdn.midjourney.com/${newId}/0_${index}.jpeg`));
 assert.equal(normalizeMidjourneySettings({ version: "8.2 --video" }).version, "8.2");
 assert.deepEqual(
@@ -1177,6 +1220,29 @@ assert.deepEqual(
     1,
   ),
   ["high"],
+);
+const similarPairs = [
+  { id: "A2", defect: false, score: 89, similarTo: ["A1"] },
+  { id: "B2", defect: false, score: 80, similarTo: ["B1"] },
+  { id: "A1", defect: false, score: 92, similarTo: ["A2"] },
+  { id: "B1", defect: false, score: 86, similarTo: ["B2"] },
+  { id: "bad", defect: true, score: 100, similarTo: ["A1"] },
+];
+assert.deepEqual(selectSeriesKeeps(similarPairs, 2, 4), ["A1", "B1"]);
+assert.deepEqual(selectSeriesKeeps(similarPairs, 4, 4), ["A1", "A2", "B1", "B2"]);
+assert.deepEqual(selectSeriesKeeps(similarPairs, 3, 4), ["A1", "B1", "A2"]);
+assert.deepEqual(
+  selectSeriesKeeps(
+    [
+      { id: "only", defect: false, score: 70, similarTo: ["missing"] },
+      { id: "twin", defect: false, score: 60, similarTo: ["only"] },
+      { id: "third", defect: false, score: 50, similarTo: ["only"] },
+      { id: "fourth", defect: false, score: 40, similarTo: ["only"] },
+    ],
+    2,
+    4,
+  ),
+  ["only", "twin"],
 );
 assert.deepEqual(
   imageUrlsFromJobStatus(
@@ -1354,6 +1420,23 @@ async function main() {
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lotto-secrets-"));
   process.env.LOTTO_DATA_DIR = dir;
+  clearSceneMemory();
+  rememberScenes("harbor christmas", ["lanterns along a christmas harbor at dusk"]);
+  const memoryFile = path.join(dir, "scene-memory.json");
+  const storedMemory = JSON.parse(fs.readFileSync(memoryFile, "utf8")) as { scene: string }[];
+  assert.equal(storedMemory.some((item) => /harbor/i.test(item.scene)), true);
+  assert.equal(rememberedScenes("harbor christmas").some((scene) => /harbor/i.test(scene)), true);
+  clearSceneMemory();
+  assert.equal(rememberedScenes("harbor christmas").length, 0);
+  const sharp = (await import("sharp")).default;
+  const red = await sharp({ create: { width: 64, height: 64, channels: 3, background: { r: 200, g: 30, b: 30 } } }).jpeg().toBuffer();
+  const redder = await sharp({ create: { width: 64, height: 64, channels: 3, background: { r: 210, g: 40, b: 35 } } }).jpeg().toBuffer();
+  const blue = await sharp({ create: { width: 64, height: 64, channels: 3, background: { r: 20, g: 40, b: 180 } } }).jpeg().toBuffer();
+  const redPrint = await visualPrint(red);
+  const redderPrint = await visualPrint(redder);
+  const bluePrint = await visualPrint(blue);
+  assert.ok(visualSimilarity(redPrint, redderPrint) >= SIMILAR_THRESHOLD);
+  assert.ok(visualSimilarity(redPrint, bluePrint) < SIMILAR_THRESHOLD);
   process.env.LOTTO_SECRETS_PATH = path.join(dir, "secrets.json");
   delete process.env.OPENROUTER_API_KEY;
   delete process.env.PHOTOKEYWORDER_API_TOKEN;

@@ -20,15 +20,15 @@ const FRAMINGS = [
  */
 const CHRISTMAS_SCENES = [
   "Gift wrapping with a red ribbon on the carpet beside a Christmas tree",
-  "A family seated for a Christmas dinner toast, everyone fully in frame",
-  "Someone decorating a Christmas wreath on a front door at dusk",
-  "Gingerbread cookies baking on a tray for Christmas",
-  "A snowy cabin exterior at dusk, lit as a Christmas holiday house",
+  "A Christmas dinner toast around a candlelit table, every place setting fully in frame",
+  "A florist tying pine and red berries into Christmas bouquets at a market stall",
+  "A hotel concierge handing a wrapped Christmas parcel across a marble desk",
+  "A choir rehearsing Christmas carols under warm stage lights",
   "A Christmas market stall with handmade decorations and warm bulbs",
   "Hot cocoa and marshmallows beside a Christmas fireplace",
   "A festive Christmas table centerpiece with candles and pine",
   "Christmas stockings hanging on a mantel",
-  "Children opening Christmas presents on the floor, faces fully visible",
+  "Christmas presents being opened on the floor, ribbons and boxes fully visible",
   "Winter forest pine branches with frost, gathered as Christmas greenery",
   "Red baubles packed in a wooden box for Christmas",
   "Mulled wine spices simmering in a saucepan for Christmas",
@@ -158,6 +158,17 @@ export function scenesForTheme(themeEn: string): ThemeScene[] {
   return scenesFrom(GENERIC_PATTERNS.map((pattern) => pattern.replaceAll("{theme}", theme)));
 }
 
+function shuffleLines(lines: readonly string[]): string[] {
+  const copy = [...lines];
+  for (let index = copy.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(Math.random() * (index + 1));
+    const current = copy[index];
+    copy[index] = copy[swap] ?? current;
+    copy[swap] = current;
+  }
+  return copy;
+}
+
 function withTheme(scene: string, themeEn: string): string {
   const trimmed = scene.trim();
   if (!trimmed) return `A coherent scene about ${themeEn}`;
@@ -178,7 +189,12 @@ export function assembleThemeScenes(input: {
   const lock = input.subjectLock?.trim() ?? "";
   const theme = lock || input.themeEn.trim() || "the subject";
   const variety = Number.isFinite(input.variety) ? Math.min(1, Math.max(0, input.variety)) : 1;
-  const local = scenesForTheme(theme).map((item) => item.scene);
+  const blocked = new Set((input.avoid ?? []).map((scene) => scene.trim().toLowerCase()).filter(Boolean));
+  const local = shuffleLines(
+    scenesForTheme(theme)
+      .map((item) => item.scene)
+      .filter((scene) => !blocked.has(scene.trim().toLowerCase())),
+  );
   const width = variety <= 0 ? local.length : Math.max(1, Math.round(1 + (local.length - 1) * variety));
   const classic = local.slice(0, width);
   const twists = twistShare(variety) > 0 ? variedSituations(theme) : [];

@@ -30,6 +30,7 @@ import {
   MJ_NOT_CONNECTED,
   MJ_SESSION_EXPIRED,
   SERIES_RANK_REASON,
+  SERIES_SIMILAR_REASON,
   SERIES_TARGET_REASON,
   accompanyMidjourneyPrompt,
   clampMidjourneyJobs,
@@ -51,7 +52,8 @@ import {
   rememberPhotoKeyworderCredits,
 } from "./photokeyworder";
 import { buildPlan, distinctPrompts } from "./planner";
-import { SCENE_CHUNK, planThemeScenes } from "./scene-plan";
+import { SCENE_CHUNK, planThemeScenes, shouldPlanFreshScenes, usesExactPrompt } from "./scene-plan";
+import { SIMILAR_THRESHOLD, linkSimilar, visualPrint, visualSimilarity } from "./series-similarity";
 import { startBlocker } from "./preflight";
 import { providerForModel } from "./providers";
 import { reviewImage } from "./qa";
@@ -679,14 +681,15 @@ export function resumeInterruptedJobs(): void {
   }
 }
 
-/** Creative and Weird plans are written inside the job so Start Batch can open at once. */
+/** Fresh scenes are written inside the job so Start Batch can open at once. */
 async function primeCreativeScenes(row: JobRow): Promise<void> {
+  if (!openRouterConfigured()) return;
   const plan = readPlan(row);
   const variety = plan.find((slot) => typeof slot.variety === "number")?.variety ?? 0;
-  if (variety < 0.5) return;
+  const brief = readBrief(row);
+  if (!shouldPlanFreshScenes(variety, usesExactPrompt(brief, variety))) return;
   const count = Math.min(SCENE_CHUNK, row.safety_cap);
   if (count < 1) return;
-  const brief = readBrief(row);
   const creative = parseCreative({
     visualStyle: row.visual_style,
     lighting: row.lighting,
@@ -1189,11 +1192,15 @@ async function runMidjourneyBatch(
           });
           continue;
         }
+        const similar = chosen.some(
+          (id) => image.similarTo?.includes(id) || images.find((peer) => peer.id === id)?.similarTo?.includes(image.id),
+        );
         settlePendingVerdict(image.id, {
           verdict: "reject",
-          reason: chosen.length === 0 ? SERIES_TARGET_REASON : SERIES_RANK_REASON,
+          reason: chosen.length === 0 ? SERIES_TARGET_REASON : similar ? SERIES_SIMILAR_REASON : SERIES_RANK_REASON,
         });
       }
+      if (!manual && chosen.length > 0) void syncKeptExports(jobId);
     },
     nextSeries: async () => {
       if (genAbort.signal.aborted || jobStopped(jobId)) return { kind: "stop" };
@@ -1284,7 +1291,7 @@ async function runMidjourneyBatch(
             try {
               if (qaAbort.signal.aborted || jobStopped(jobId)) {
                 details.set(saved.id, { reason: STOPPED_QA_REASON, cullDefects: [] });
-                return { id: saved.id, defect: true, score: 0 };
+                return { id: saved.id, defect: true, score: 0, visualGroup: "" };
               }
               const review = await reviewImage(
                 saved.jpeg as Buffer,
@@ -1298,19 +1305,19 @@ async function runMidjourneyBatch(
                 reason: defect ? review.reason : "No problem found.",
                 cullDefects: defect ? review.defects : [],
               });
-              return { id: saved.id, defect, score: review.score ?? 0 };
+              return { id: saved.id, defect, score: review.score ?? 0, visualGroup: review.visualGroup ?? "" };
             } catch (error) {
               if (isOpenRouterCreditError(error)) {
                 creditStop = true;
                 details.set(saved.id, { reason: OPENROUTER_CREDIT_MESSAGE, cullDefects: [] });
-                return { id: saved.id, defect: true, score: 0 };
+                return { id: saved.id, defect: true, score: 0, visualGroup: "" };
               }
               if (error instanceof Error && error.name === "AbortError") {
                 details.set(saved.id, { reason: STOPPED_QA_REASON, cullDefects: [] });
-                return { id: saved.id, defect: true, score: 0 };
+                return { id: saved.id, defect: true, score: 0, visualGroup: "" };
               }
               details.set(saved.id, { reason: clientError(error, "Generation failed"), cullDefects: [] });
-              return { id: saved.id, defect: true, score: 0 };
+              return { id: saved.id, defect: true, score: 0, visualGroup: "" };
             } finally {
               release(qaGate);
             }
@@ -1318,8 +1325,30 @@ async function runMidjourneyBatch(
         );
         if (creditStop) return { kind: "stop", error: OPENROUTER_CREDIT_MESSAGE };
         if (jobStopped(jobId) || qaAbort.signal.aborted) return { kind: "stop" };
+        const prints = await Promise.all(stored.map((saved) => visualPrint(saved.jpeg as Buffer).catch(() => null)));
+        const links = linkSimilar(
+          images.map((image) => image.id),
+          (left, right) => {
+            const a = images[left];
+            const b = images[right];
+            if (!a || !b || a.defect || b.defect) return false;
+            const sameGroup = Boolean(a.visualGroup && a.visualGroup === b.visualGroup);
+            const leftPrint = prints[left];
+            const rightPrint = prints[right];
+            const pixels = leftPrint && rightPrint ? visualSimilarity(leftPrint, rightPrint) >= SIMILAR_THRESHOLD : false;
+            return sameGroup || pixels;
+          },
+        );
         failures = 0;
-        return { kind: "images", images };
+        return {
+          kind: "images",
+          images: images.map((image, index) => ({
+            id: image.id,
+            defect: image.defect,
+            score: image.score,
+            similarTo: links[index] ?? [],
+          })),
+        };
       } catch (error) {
         if (isMidjourneySessionError(error)) throw error;
         if (error instanceof Error && (error.name === "AbortError" || genAbort.signal.aborted)) return { kind: "stop" };

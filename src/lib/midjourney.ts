@@ -161,12 +161,40 @@ export type SeriesImage = {
   id: string;
   defect: boolean;
   score: number;
+  /** Other ids in this series that look like the same picture. */
+  similarTo?: readonly string[];
 };
 
+export const SERIES_SIMILAR_REASON = "A better image from the same similar pair was kept.";
+
+function clusterRoots(images: readonly SeriesImage[]): Map<string, string> {
+  const parent = new Map(images.map((image) => [image.id, image.id]));
+  const find = (id: string): string => {
+    const current = parent.get(id) ?? id;
+    if (current === id) return id;
+    const root = find(current);
+    parent.set(id, root);
+    return root;
+  };
+  const join = (left: string, right: string) => {
+    const a = find(left);
+    const b = find(right);
+    if (a !== b) parent.set(a, b);
+  };
+  const ids = new Set(images.map((image) => image.id));
+  for (const image of images) {
+    for (const peer of image.similarTo ?? []) {
+      if (ids.has(peer)) join(image.id, peer);
+    }
+  }
+  return new Map(images.map((image) => [image.id, find(image.id)]));
+}
+
 /**
- * Defects are discarded before the cap. Clean images are ranked by score.
- * 4 clean and max 2 keeps 2. 1 clean keeps 1. 0 clean keeps 0.
- * `remaining` stops a late series from passing the batch target.
+ * Defects are discarded first. `cap` is min(maxKeep, remaining).
+ * When the clean set already fits in the cap, every clean image is kept, even if some look alike.
+ * When there are more clean images than the cap, one image is taken from each similarity cluster,
+ * highest score first, and any slots still open are filled by score.
  */
 export function selectSeriesKeeps(images: readonly SeriesImage[], maxKeep: number, remaining: number): string[] {
   const cap = Math.min(Math.max(0, Math.floor(maxKeep)), Math.max(0, Math.floor(remaining)));
@@ -175,7 +203,26 @@ export function selectSeriesKeeps(images: readonly SeriesImage[], maxKeep: numbe
     .map((image, index) => ({ image, index }))
     .filter((item) => item.image.defect !== true);
   clean.sort((left, right) => right.image.score - left.image.score || left.index - right.index);
-  return clean.slice(0, cap).map((item) => item.image.id);
+  if (clean.length <= cap) return clean.map((item) => item.image.id);
+  const roots = clusterRoots(clean.map((item) => item.image));
+  const chosen: typeof clean = [];
+  const picked = new Set<string>();
+  const used = new Set<string>();
+  for (const item of clean) {
+    if (chosen.length >= cap) break;
+    const root = roots.get(item.image.id) ?? item.image.id;
+    if (used.has(root)) continue;
+    chosen.push(item);
+    picked.add(item.image.id);
+    used.add(root);
+  }
+  for (const item of clean) {
+    if (chosen.length >= cap) break;
+    if (picked.has(item.image.id)) continue;
+    chosen.push(item);
+    picked.add(item.image.id);
+  }
+  return chosen.map((item) => item.image.id);
 }
 
 export type SeriesYield =
@@ -289,10 +336,11 @@ function isVideoUrl(url: string): boolean {
   return /\.(?:mp4|webm|mov)(?:$|\?)/i.test(url) || /\/video(?:\/|$)/i.test(url);
 }
 
-function downloadIndex(url: string): number | null {
+function downloadIndex(url: string): { index: number; rank: number } | null {
   try {
-    const match = /\/0_([0-3])\.(?:png|jpe?g|webp)(?:$|\?)/i.exec(new URL(url).pathname);
-    return match ? Number(match[1]) : null;
+    const match = /\/0_([0-3])(?:_(\d+)_N)?\.(?:png|jpe?g|webp)$/i.exec(new URL(url).pathname);
+    if (!match) return null;
+    return { index: Number(match[1]), rank: match[2] ? Number(match[2]) : 10_000 };
   } catch {
     return null;
   }
@@ -307,13 +355,14 @@ export function imageUrlsFromJobStatus(status: unknown, jobId: string): string[]
   const found: string[] = [];
   collectUrls(status, found);
   const images = [...new Set(found.filter((url) => IMAGE_EXT.test(url) && !isVideoUrl(url)))];
-  const byIndex = new Map<number, string>();
+  const byIndex = new Map<number, { url: string; rank: number }>();
   for (const url of images) {
-    const index = downloadIndex(url);
-    if (index == null || byIndex.has(index)) continue;
-    byIndex.set(index, url);
+    const found = downloadIndex(url);
+    if (!found) continue;
+    const current = byIndex.get(found.index);
+    if (!current || found.rank > current.rank) byIndex.set(found.index, { url, rank: found.rank });
   }
-  if (byIndex.size === 4) return [0, 1, 2, 3].map((index) => byIndex.get(index) as string);
+  if (byIndex.size === 4) return [0, 1, 2, 3].map((index) => byIndex.get(index)?.url as string);
   if (/^[A-Za-z0-9_-]{8,}$/.test(jobId)) {
     return [0, 1, 2, 3].map((index) => `https://cdn.midjourney.com/${jobId}/0_${index}.jpeg`);
   }

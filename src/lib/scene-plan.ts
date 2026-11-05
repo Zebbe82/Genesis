@@ -1,5 +1,8 @@
+import fs from "node:fs";
+import path from "node:path";
 import { conceptOf, conceptsConflict } from "./concepts";
 import { creativeRules, stripPhotoLanguage, type CreativeControls } from "./creative";
+import { dataDir } from "./db";
 import { chatTextFailover, extractJson, isOpenRouterCreditError, openRouterConfigured } from "./openrouter";
 import { assembleThemeScenes, enforceSubject, twistShare } from "./theme-scenes";
 import { coreSubject } from "./themes";
@@ -30,12 +33,46 @@ export const SCENE_CHUNK = 30;
 /** At or below this, a custom theme is used as the scene text instead of being expanded. */
 export const DIRECT_VARIETY = 0.15;
 
-const SCENE_MEMORY_LIMIT = 180;
+const SCENE_MEMORY_LIMIT = 300;
 
 const sceneMemory: { theme: string; scene: string }[] = [];
+let memoryLoaded = false;
+
+function memoryFile(): string {
+  return path.join(dataDir(), "scene-memory.json");
+}
+
+function loadSceneMemory(): void {
+  if (memoryLoaded) return;
+  memoryLoaded = true;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(memoryFile(), "utf8")) as unknown;
+    if (!Array.isArray(parsed)) return;
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const theme = "theme" in item && typeof item.theme === "string" ? item.theme : "";
+      const scene = "scene" in item && typeof item.scene === "string" ? item.scene : "";
+      if (theme && scene) sceneMemory.push({ theme, scene });
+    }
+    while (sceneMemory.length > SCENE_MEMORY_LIMIT) sceneMemory.shift();
+  } catch {
+    // A missing file is a fresh install.
+  }
+}
+
+function saveSceneMemory(): void {
+  try {
+    const file = memoryFile();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(sceneMemory));
+  } catch (error) {
+    console.error("scene memory", error);
+  }
+}
 
 /** Recent scene lines for one theme, oldest first. */
 export function rememberedScenes(theme: string, limit = 40): string[] {
+  loadSceneMemory();
   const key = theme.trim().toLowerCase();
   if (!key) return [];
   return sceneMemory
@@ -46,6 +83,7 @@ export function rememberedScenes(theme: string, limit = 40): string[] {
 
 /** Remembers scenes so the next batch on this theme can avoid them. */
 export function rememberScenes(theme: string, scenes: readonly string[]): void {
+  loadSceneMemory();
   const key = theme.trim().toLowerCase();
   if (!key) return;
   for (const scene of scenes) {
@@ -54,17 +92,35 @@ export function rememberScenes(theme: string, scenes: readonly string[]): void {
     sceneMemory.push({ theme: key, scene: text });
   }
   while (sceneMemory.length > SCENE_MEMORY_LIMIT) sceneMemory.shift();
+  saveSceneMemory();
 }
 
 export function clearSceneMemory(): void {
+  loadSceneMemory();
   sceneMemory.length = 0;
+  saveSceneMemory();
 }
 
-/** 0.55 through low and medium variety, rising to 0.85 at variety 1. */
+/** Classic and Varied stay at 0.75. Weird rises to 0.9. */
 export function sceneTemperature(variety: number): number {
   const span = Math.min(1, Math.max(0, Number.isFinite(variety) ? variety : 1));
-  if (span <= 0.5) return 0.55;
-  return Math.round((0.55 + ((span - 0.5) / 0.5) * 0.3) * 100) / 100;
+  return Math.round((0.75 + span * 0.15) * 100) / 100;
+}
+
+/**
+ * A custom theme at classic variety keeps the author's sentence.
+ * Every other setting, including Classic and Varied catalog themes, gets a fresh plan.
+ */
+export function usesExactPrompt(brief: { notes?: readonly string[]; themeEn?: string }, variety: number): boolean {
+  if (!(variety <= DIRECT_VARIETY)) return false;
+  const notes = (brief.notes ?? []).map((note) => note.trim()).filter(Boolean).join(" ");
+  const theme = (brief.themeEn ?? "").trim();
+  return Boolean(notes) && theme.toLowerCase() === notes.toLowerCase();
+}
+
+export function shouldPlanFreshScenes(variety: number, exactPrompt = false): boolean {
+  if (exactPrompt) return false;
+  return Number.isFinite(variety) && variety >= 0;
 }
 
 function readScenes(text: string): string[] {
@@ -143,6 +199,7 @@ ${medium}
 ${varietyLine}
 ${lock}
 Do not repeat a scene listed as already used.
+Never reuse worn-out stock clichés such as gingerbread cookies on a tray, a wreath on a front door, or a generic snowy cabin. Invent a fresh commercial scene with a different location, action, profession, generation, light, and camera angle.
 ${rules}`.replace(/\n{3,}/g, "\n").trim();
 }
 
@@ -196,11 +253,26 @@ export async function planThemeScenes(input: {
       return style === "illustration" || style === "render3d" ? stripPhotoLanguage(locked) : locked;
     };
     const share = Math.max(1, Math.ceil(input.count / SCENE_WRITER_MODELS.length));
+    const seed = Math.random().toString(36).slice(2, 10);
+    const angles = [
+      "a working profession",
+      "a different generation",
+      "an unusual room or street",
+      "a specific time of day",
+      "a close tool or material",
+      "a wide public place",
+      "a quiet private moment",
+      "a seasonal errand",
+    ]
+      .sort(() => Math.random() - 0.5)
+      .slice(0, 4);
     const user = `Theme words that must appear in every scene: ${subject}
 Theme label: ${themeIt}
 Mandatory subject and role, repeat it exactly in every scene: ${lock || subject}
 Variety: ${variety}
 How many scenes: ${share}
+Creative seed ${seed}. Explore these fresh angles: ${angles.join(", ")}.
+Never repeat worn-out stock clichés: gingerbread cookies on a tray, a wreath hung on a front door, or a generic snowy cabin.
 Optional direction, ignored when empty: ${direction || "none"}
 Creative rules: ${rules || "none"}
 Already used angles, do not repeat: ${avoided.length > 0 ? avoided.join(" | ") : "none"}`;

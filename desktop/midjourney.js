@@ -8,12 +8,12 @@ const {
   SUBMIT_GAP_MS,
   classifySession,
   createSubmitLock,
+  claimNewJob,
   imageCandidates,
   ingest,
   isJobDone,
   isJobFailed,
   looksLikeGate,
-  newJobIds,
 } = require("./midjourney-logic");
 
 const PARTITION = "persist:midjourney";
@@ -30,6 +30,7 @@ let workPinned = false;
 let userAgentInstalled = false;
 const submitLock = createSubmitLock(SUBMIT_GAP_MS);
 const fileCache = new Map();
+const claimedJobIds = new Set();
 
 function mjSession() {
   return session.fromPartition(PARTITION);
@@ -195,11 +196,36 @@ const WATCHER_SOURCE = `(() => {
   const observe = new MutationObserver(() => scan());
   function scan() {
     const bits = [];
-    for (const node of document.querySelectorAll("img,a,source,video")) {
+    try {
+      const entries = performance.getEntriesByType("resource");
+      for (const entry of entries) if (entry && entry.name) bits.push(entry.name);
+    } catch (error) {}
+    const nodes = document.querySelectorAll("img,source,a,[data-job-id],[style*='cdn.midjourney.com']");
+    for (const node of nodes) {
       bits.push(node.currentSrc || node.src || node.href || "");
+      bits.push(node.srcset || "");
+      const style = node.getAttribute ? node.getAttribute("style") || "" : "";
+      if (style) bits.push(style);
+      const dataId = node.getAttribute ? node.getAttribute("data-job-id") || "" : "";
+      if (dataId) bits.push("/jobs/" + dataId);
     }
-    if (document.body) bits.push(document.body.innerText || "");
     take(bits.join("\\n"));
+    const cards = [];
+    const seen = {};
+    for (const img of document.querySelectorAll("img")) {
+      const src = (img.currentSrc || img.src || "") + " " + (img.srcset || "");
+      const match = /cdn\\.midjourney\\.com\\/([0-9a-f-]{36})\\//i.exec(src);
+      if (!match) continue;
+      const id = match[1].toLowerCase();
+      if (seen[id]) continue;
+      seen[id] = true;
+      const card = img.closest("article, li, a, div") || img.parentElement;
+      const text = card && card.innerText ? card.innerText.slice(0, 400) : "";
+      const html = card && card.innerHTML ? card.innerHTML.slice(0, 600) : "";
+      const inProgress = /<video/i.test(html) || /\\b\\d{1,2}%\\b|\\b(?:waiting|starting|queued|running)\\b/i.test(text);
+      cards.push({ id: id, inProgress: inProgress });
+    }
+    if (cards.length) take(JSON.stringify({ cards: cards }));
   }
   root.scan = scan;
   if (document.documentElement) observe.observe(document.documentElement, { subtree: true, childList: true, attributes: true });
@@ -246,12 +272,20 @@ async function attachNetwork(win) {
   });
 }
 
-async function knownIds(win) {
-  const ids = await win.webContents.executeJavaScript(
-    "window.__genesisMj && Array.isArray(window.__genesisMj.ids) ? window.__genesisMj.ids.slice() : []",
+async function readBook(win) {
+  try {
+    await win.webContents.executeJavaScript(
+      "window.__genesisMj && window.__genesisMj.scan && window.__genesisMj.scan()",
+      true,
+    );
+  } catch {
+    // The watcher may still be installing. The book below is whatever was captured.
+  }
+  const book = await win.webContents.executeJavaScript(
+    "window.__genesisMj ? { ids: window.__genesisMj.ids.slice(), jobs: window.__genesisMj.jobs } : { ids: [], jobs: {} }",
     true,
   );
-  return Array.isArray(ids) ? ids : [];
+  return book && typeof book === "object" ? book : { ids: [], jobs: {} };
 }
 
 async function jobSnapshot(win, jobId) {
@@ -513,7 +547,7 @@ async function pressEnter(win) {
   }
 }
 
-async function submitOne(win, prompt, mode) {
+async function submitOne(win, prompt, mode, timeoutMs) {
   if (await pageIsGate(win)) {
     await revealGate(win);
     return { error: "session" };
@@ -522,66 +556,107 @@ async function submitOne(win, prompt, mode) {
   if (!workPinned && win.isVisible()) win.hide();
   await installWatcher(win);
   await attachNetwork(win);
-  const before = await knownIds(win);
+  const before = await readBook(win);
+  const known = before.ids || [];
   const filled = await win.webContents.executeJavaScript(fillScript(prompt), true);
   await pressEnter(win);
   let jobId = "";
-  const deadline = Date.now() + 8000;
-  while (Date.now() < deadline) {
-    const fresh = newJobIds(before, await knownIds(win));
-    if (fresh.length > 0) {
-      jobId = fresh[fresh.length - 1];
-      break;
-    }
-    await delay(400);
-  }
-  if (!jobId) {
+  if (!filled || filled.ok === false) {
     const api = await win.webContents.executeJavaScript(apiScript(prompt, mode), true);
     if (api && api.error === "session") return { error: "session" };
     if (api && api.jobId) jobId = String(api.jobId).toLowerCase();
     if (!jobId && api && api.error) return api;
   }
-  if (!jobId) {
-    const fresh = newJobIds(before, await knownIds(win));
-    jobId = fresh.length > 0 ? fresh[fresh.length - 1] : "";
+  const claimDeadline = Date.now() + Math.max(20_000, Math.min(Number(timeoutMs) || 90_000, 90_000));
+  while (!jobId && Date.now() < claimDeadline) {
+    const book = await readBook(win);
+    jobId = claimNewJob({ known, claimed: [...claimedJobIds], book, prompt });
+    if (jobId) break;
+    await delay(1500);
   }
   if (!jobId) return { error: "failed", detail: filled && filled.reason ? filled.reason : "no job" };
+  jobId = String(jobId).toLowerCase();
+  claimedJobIds.add(jobId);
   return { jobId };
 }
 
 async function waitForJob(win, jobId, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   let latest = null;
+  const probes = [
+    `https://cdn.midjourney.com/${jobId}/0_0.jpeg`,
+    `https://cdn.midjourney.com/${jobId}/0_0_2048_N.webp`,
+    `https://cdn.midjourney.com/${jobId}/0_0_1024_N.webp`,
+    `https://cdn.midjourney.com/${jobId}/0_0.png`,
+    `https://cdn.midjourney.com/${jobId}/0_0.webp`,
+  ];
   while (Date.now() < deadline) {
     if (win.isDestroyed()) return { error: "failed", detail: "window" };
     if (await pageIsGate(win)) {
       await revealGate(win);
       return { error: "session" };
     }
-    latest = await jobSnapshot(win, jobId);
+    const book = await readBook(win);
+    latest = book.jobs && book.jobs[jobId] ? book.jobs[jobId] : await jobSnapshot(win, jobId);
     if (isJobFailed(latest)) return { error: "failed", detail: latest && latest.state ? latest.state : "failed" };
+    const ready = latest && ["0", "1", "2", "3"].every((index) => latest.urls && latest.urls[index]);
+    if (ready) {
+      for (const url of probes) {
+        const probed = await downloadOne(url, win);
+        if (probed) return { job: { ...latest, probed: true, state: latest.state || "completed" } };
+      }
+    }
     if (isJobDone(latest)) return { job: latest };
-    await delay(3000);
+    await delay(1500);
   }
   return { error: "timeout", detail: latest && latest.state ? latest.state : "timeout" };
 }
 
-async function downloadOne(url) {
-  const response = await mjSession().fetch(url, {
-    headers: {
-      "user-agent": CHROME_UA,
-      accept: "image/avif,image/webp,image/png,image/jpeg,*/*",
-    },
-  });
-  if (!response.ok) return null;
-  const type = response.headers.get("content-type") || "";
-  if (type && !type.startsWith("image/") && !type.includes("octet-stream")) return null;
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length < 20_000) return null;
-  return bytes;
+async function downloadOne(url, win) {
+  try {
+    const response = await mjSession().fetch(url, {
+      headers: {
+        "user-agent": CHROME_UA,
+        accept: "image/avif,image/webp,image/png,image/jpeg,*/*",
+        referer: "https://www.midjourney.com/",
+      },
+    });
+    if (response.ok) {
+      const type = response.headers.get("content-type") || "";
+      if (!type || type.startsWith("image/") || type.includes("octet-stream")) {
+        const bytes = Buffer.from(await response.arrayBuffer());
+        if (bytes.length >= 8000) return bytes;
+      }
+    }
+  } catch {
+    // The page fetch below uses the logged-in cookies when session.fetch is blocked.
+  }
+  if (!win || win.isDestroyed()) return null;
+  try {
+    const encoded = JSON.stringify(url);
+    const result = await win.webContents.executeJavaScript(
+      `fetch(${encoded}, { credentials: "include" }).then(async (response) => {
+        if (!response.ok) return null;
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (bytes.length < 8000) return null;
+        let binary = "";
+        const step = 32768;
+        for (let index = 0; index < bytes.length; index += step) binary += String.fromCharCode.apply(null, bytes.subarray(index, index + step));
+        return btoa(binary);
+      }).catch(() => null)`,
+      true,
+    );
+    if (typeof result === "string" && result.length > 32) {
+      const bytes = Buffer.from(result, "base64");
+      if (bytes.length >= 8000) return bytes;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
-async function downloadQuad(jobId, job) {
+async function downloadQuad(win, jobId, job) {
   const hinted = job && job.urls ? Object.values(job.urls) : [];
   const groups = imageCandidates(jobId, hinted);
   const buffers = [];
@@ -589,7 +664,7 @@ async function downloadQuad(jobId, job) {
     let got = null;
     for (const url of candidates) {
       try {
-        got = await downloadOne(url);
+        got = await downloadOne(url, win);
       } catch {
         got = null;
       }
@@ -606,13 +681,13 @@ async function runJob(prompt, mode, timeoutMs) {
     const link = await currentLink();
     if (!link.ready && !link.connected) return { error: "session" };
     const win = await ensureWorkWindow();
-    return submitOne(win, prompt, mode);
+    return submitOne(win, prompt, mode, timeoutMs);
   });
   if (!submitted || submitted.error || !submitted.jobId) return submitted || { error: "failed", detail: "empty" };
   const win = await ensureWorkWindow();
   const waited = await waitForJob(win, submitted.jobId, timeoutMs);
   if (waited.error) return { jobId: submitted.jobId, ...waited };
-  const buffers = await downloadQuad(submitted.jobId, waited.job);
+  const buffers = await downloadQuad(win, submitted.jobId, waited.job);
   if (!buffers) return { error: "download", detail: "incomplete", jobId: submitted.jobId };
   const images = buffers.map((buffer) => buffer.toString("base64"));
   fileCache.set(submitted.jobId, images);

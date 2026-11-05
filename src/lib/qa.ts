@@ -15,6 +15,8 @@ export type ReviewResult = {
   physicalCheck?: string;
   /** 0–100 rank among clean images. It never decides keep or reject. */
   score?: number;
+  /** Short composition tag. It never decides keep or reject. */
+  visualGroup?: string;
 };
 
 const KEPT: ReviewResult = { verdict: "keep", reason: CLEAR_KEEP_REASON, defects: [] };
@@ -194,7 +196,7 @@ export function holisticInspectorPrompt(
   const topic = requestedTopic(context);
   const topicLine = topic ? `Requested topic: ${topic}. A buyer searching for this topic must recognize it in the picture.` : "";
   return `You are a senior Adobe Stock and Shutterstock inspector. Look at the picture the way a person does, and decide only after you have described it. Carefully inspect every visible hand, face, object, and utensil. Return JSON only, with keys in this exact order:
-{"scene_inventory":"What subjects, objects, and surfaces are actually visible.","physical_and_anatomical_check":"nothing, or the specific impossibility or mismatch.","keep":false,"defect":"none"|"anatomy"|"floating"|"integrity"|"style_mismatch"|"people"|"theme"|"other","reason":"One complete English sentence (10-22 words).","score":0}
+{"scene_inventory":"What subjects, objects, and surfaces are actually visible.","physical_and_anatomical_check":"nothing, or the specific impossibility or mismatch.","keep":false,"defect":"none"|"anatomy"|"floating"|"integrity"|"style_mismatch"|"people"|"theme"|"other","reason":"One complete English sentence (10-22 words).","score":0,"visual_group":"short-composition-tag"}
 Write scene_inventory first, then physical_and_anatomical_check, and only then keep, defect, and reason. keep is true only when physical_and_anatomical_check found no impossibility and no mismatch. Perspective foreshortening, glass refraction, and a normal human pose are not impossibilities. If that check names a real impossibility or mismatch, keep must be false. Default to keep unless a human stock buyer would immediately spot a genuine AI defect.
 reason is one complete English sentence of 10 to 22 words. Never stop mid-sentence.
 You do not receive the generation scene. You receive only the requested topic, the visual style, and the people rule. Do not invent a scene prompt, and do not excuse a picture because a hidden prompt might have asked for it.
@@ -215,7 +217,7 @@ ${peopleLine}
 ${topicLine}
 ${foodLine}
 
-3. keep, defect, and reason. Set these only after scene_inventory and physical_and_anatomical_check are written. Default to keep. Set "keep": true unless there is a genuine, unmistakable AI defect that a human stock buyer would immediately spot. A normal human pose is a keep. defect is "none" when keep is true. Otherwise use "anatomy", "floating", "integrity", "style_mismatch", "people", "theme", or "other". reason states the break in one complete English sentence of 10 to 22 words. score is an integer from 0 to 100 used only to rank clean images against each other. score never changes keep or reject.`.replace(/\n{3,}/g, "\n").trim();
+3. keep, defect, and reason. Set these only after scene_inventory and physical_and_anatomical_check are written. Default to keep. Set "keep": true unless there is a genuine, unmistakable AI defect that a human stock buyer would immediately spot. A normal human pose is a keep. defect is "none" when keep is true. Otherwise use "anatomy", "floating", "integrity", "style_mismatch", "people", "theme", or "other". reason states the break in one complete English sentence of 10 to 22 words. score is an integer from 0 to 100 used only to rank clean images against each other. score never changes keep or reject. visual_group is a short lowercase tag of the pose, camera angle, and setting, such as "overhead-cocoa" or "doorway-evening". Two pictures with the same composition must share it. visual_group never changes keep or reject.`.replace(/\n{3,}/g, "\n").trim();
 }
 
 /** User text for the judge. Visual style, people, and the requested topic only. */
@@ -573,10 +575,20 @@ export function readRankScore(value: unknown): number | undefined {
   return Math.max(0, Math.min(100, Math.round(number)));
 }
 
+function visualGroupOf(record: Record<string, unknown> | null): string | undefined {
+  const raw = record?.visual_group ?? record?.composition_summary;
+  if (typeof raw !== "string") return undefined;
+  const text = raw.trim().toLowerCase().replace(/\s+/g, " ");
+  if (text.length < 3 || text.length > 80) return undefined;
+  if (text === "none" || text === "n/a") return undefined;
+  return text;
+}
+
 function attachScore(result: ReviewResult, record: Record<string, unknown> | null): ReviewResult {
   const score = readRankScore(record?.score);
-  if (score == null) return result;
-  return { ...result, score };
+  const visualGroup = visualGroupOf(record);
+  if (score == null && !visualGroup) return result;
+  return { ...result, ...(score != null ? { score } : {}), ...(visualGroup ? { visualGroup } : {}) };
 }
 
 /** One model reply. A truncated rejection is never turned into a keep. */
