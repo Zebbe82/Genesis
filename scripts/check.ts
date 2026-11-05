@@ -24,7 +24,6 @@ import {
   MJ_STYLIZE,
   accompanyMidjourneyPrompt,
   driveMidjourneyJobs,
-  imageUrlsFromJobStatus,
   normalizeMidjourneySettings,
   requestMidjourneyImages,
   selectSeriesKeeps,
@@ -1062,14 +1061,18 @@ assert.equal(DEFAULT_MIDJOURNEY_SETTINGS.raw, true);
 assert.equal(DEFAULT_MIDJOURNEY_SETTINGS.hd, false);
 assert.equal(DEFAULT_MIDJOURNEY_SETTINGS.speed, "fast");
 const stockPrompt = accompanyMidjourneyPrompt("A red cup on a table.", DEFAULT_MIDJOURNEY_SETTINGS, "3:2");
-assert.equal(stockPrompt, "A red cup on a table. --ar 3:2 --v 8.2 --style raw --s 50 --c 5 --fast");
+assert.equal(stockPrompt, "A red cup on a table. --ar 3:2 --v 8.2 --raw --stylize 50 --chaos 5 --fast");
 assert.equal(stockPrompt.includes("--video"), false);
 assert.equal(stockPrompt.includes("--bs"), false);
 assert.equal(stockPrompt.includes("--weird"), false);
 const changed = accompanyMidjourneyPrompt("A red cup.", normalizeMidjourneySettings({ version: "7", stylize: "high", weird: 20, variety: 0, raw: false, hd: true, speed: "relax", maxKeep: 4 }), "16:9");
-assert.equal(changed, "A red cup. --ar 16:9 --v 7 --s 250 --w 20 --relax --q 2");
-assert.equal(changed.includes("--style raw"), false);
-assert.equal(changed.includes("--c "), false);
+assert.equal(changed, "A red cup. --ar 16:9 --v 7 --stylize 250 --weird 20 --relax --q 2");
+assert.equal(changed.includes("raw"), false);
+assert.equal(changed.includes("--chaos"), false);
+assert.equal(
+  accompanyMidjourneyPrompt("A cup.", normalizeMidjourneySettings({ version: "7", raw: true, variety: 0 }), "1:1"),
+  "A cup. --ar 1:1 --v 7 --style raw --stylize 50 --fast",
+);
 const legacyHd = accompanyMidjourneyPrompt("A cup.", normalizeMidjourneySettings({ version: "5.2", hd: true, raw: false, variety: 0, weird: 0 }), "1:1");
 assert.equal(legacyHd.includes("--hd"), true);
 assert.equal(legacyHd.includes("--q 2"), false);
@@ -1080,15 +1083,14 @@ const mjLogic = createRequire(import.meta.url)("../desktop/midjourney-logic.js")
   SUBMIT_GAP_MS: number;
   PAGE_PROBE: string;
   classifySession: (input: { cookies?: Array<string | { name: string }>; page?: { url?: string; title?: string; prompt?: boolean; avatar?: boolean; userId?: string; signIn?: boolean } | null }) => { connected: boolean; ready: boolean };
-  createJobBook: () => { ids: string[]; jobs: Record<string, { urls: Record<string, string>; state: string; prompt?: string }> };
   createSubmitLock: (gapMs?: number) => { run: <T>(task: () => Promise<T>) => Promise<T> };
-  ingest: (book: { ids: string[]; jobs: Record<string, { urls: Record<string, string>; state: string }> }, text: string) => { ids: string[] };
-  newJobIds: (before: readonly string[], seen: readonly string[]) => string[];
-  claimNewJob: (options: { known?: readonly string[]; claimed?: readonly string[]; book: { ids: string[]; jobs: Record<string, { prompt?: string }> }; prompt?: string }) => string;
-  imageCandidates: (jobId: string, hinted?: readonly string[]) => string[][];
-  fullImageUrls: (jobId: string) => string[];
-  isFullImageUrl: (url: string) => boolean;
-  isJobDone: (job: { urls?: Record<string, string>; state?: string } | null) => boolean;
+  submitBody: (prompt: string, mode: string, userId: string) => { f: { mode: string; private: boolean }; channelId: string; t: string; prompt: string };
+  readSubmitResult: (status: number, body: unknown) => { jobId?: string; queued?: boolean; error?: string; detail?: string };
+  readJobStatus: (jobId: string, status: number, body: unknown) => { state?: string; status?: string; error?: string };
+  jobState: (record: { current_status?: string } | null) => string;
+  capturedJobId: (seen: Array<{ status: number; body: unknown }>) => { jobId?: string; error?: string } | null;
+  fullImageCandidates: (jobId: string) => string[][];
+  JOB_STATUS_SOURCE: string;
   looksLikeGate: (url: string, title: string) => boolean;
 };
 assert.equal(mjLogic.CHROME_UA.includes("Electron"), false);
@@ -1120,56 +1122,45 @@ assert.equal(
   }).connected,
   false,
 );
-assert.equal(mjLogic.isFullImageUrl("https://cdn.midjourney.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/0_0.jpeg"), true);
-assert.equal(mjLogic.isFullImageUrl("https://cdn.midjourney.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/grid.png"), false);
-assert.equal(mjLogic.isFullImageUrl("https://cdn.midjourney.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/0_0_640_N.webp"), true);
-assert.equal(mjLogic.isFullImageUrl("https://cdn.midjourney.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/0_0_2048_N.webp"), true);
-const oldId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 const newId = "11111111-2222-3333-4444-555555555555";
-const book = mjLogic.createJobBook();
-mjLogic.ingest(book, JSON.stringify({ job_id: oldId, current_status: "completed", image: `https://cdn.midjourney.com/${oldId}/0_0.jpeg` }));
-const before = book.ids.slice();
-mjLogic.ingest(
-  book,
-  JSON.stringify({
-    id: newId,
-    status: "completed",
-    files: [0, 1, 2, 3].map((index) => `https://cdn.midjourney.com/${newId}/0_${index}.jpeg`),
-  }),
+const submitted = mjLogic.submitBody("A red cup --ar 3:2", "fast", "user-1");
+assert.equal(submitted.channelId, "singleplayer_user-1");
+assert.equal(submitted.t, "imagine");
+assert.deepEqual(submitted.f, { mode: "fast", private: false });
+assert.equal(mjLogic.submitBody("x", "relaxed", "u").f.mode, "relaxed");
+assert.deepEqual(
+  mjLogic.readSubmitResult(200, { success: [{ job_id: newId.toUpperCase(), is_queued: false }], failure: [] }),
+  { jobId: newId, queued: false },
 );
-assert.deepEqual(mjLogic.newJobIds(before, book.ids), [newId]);
-assert.equal(mjLogic.isJobDone(book.jobs[newId]), true);
-const noise = "99999999-9999-9999-9999-999999999999";
-const jobA = "aaaaaaaa-1111-2222-3333-444444444444";
-const jobB = "bbbbbbbb-1111-2222-3333-444444444444";
-const multi = mjLogic.createJobBook();
-mjLogic.ingest(
-  multi,
-  JSON.stringify({
-    user_id: noise,
-    analytics: noise,
-    jobs: [
-      {
-        id: jobA,
-        current_status: "completed",
-        prompt: "red cup on a wooden table",
-        image_paths: [`https://cdn.midjourney.com/${jobA}/0_0_640_N.webp`],
-      },
-      { id: jobB, event_type: "running", full_command: "blue mug on a windowsill" },
-    ],
-  }),
-);
-assert.equal(multi.ids.includes(noise), false);
-assert.equal(multi.jobs[jobA].state, "completed");
-assert.match(multi.jobs[jobA].urls["0"], /640_N/);
-assert.equal(multi.jobs[jobB].state, "running");
-assert.equal(mjLogic.isJobDone(multi.jobs[jobA]), false);
-assert.equal(mjLogic.claimNewJob({ known: [], claimed: [], book: multi, prompt: "blue mug on a windowsill --ar 3:2" }), jobB);
-assert.equal(mjLogic.claimNewJob({ known: [jobB], claimed: [jobB], book: multi, prompt: "red cup on a wooden table" }), jobA);
-const sized = mjLogic.imageCandidates(jobA, [`https://cdn.midjourney.com/${jobA}/0_0_640_N.webp`]);
-assert.equal(sized[0][0], `https://cdn.midjourney.com/${jobA}/0_0.jpeg`);
-assert.ok(sized[0].indexOf(`https://cdn.midjourney.com/${jobA}/0_0_2048_N.webp`) < sized[0].indexOf(`https://cdn.midjourney.com/${jobA}/0_0_640_N.webp`));
-assert.deepEqual(mjLogic.fullImageUrls(newId), [0, 1, 2, 3].map((index) => `https://cdn.midjourney.com/${newId}/0_${index}.jpeg`));
+assert.deepEqual(mjLogic.readSubmitResult(403, null), { error: "session" });
+assert.deepEqual(mjLogic.readSubmitResult(200, { success: [], failure: [{ message: "Banned prompt" }] }), {
+  error: "failed",
+  detail: "Banned prompt",
+});
+assert.equal(mjLogic.readSubmitResult(500, null).error, "failed");
+assert.equal(mjLogic.readSubmitResult(200, { success: [{ job_id: "not-a-job" }] }).jobId, undefined);
+assert.equal(mjLogic.jobState({ current_status: "completed" }), "done");
+assert.equal(mjLogic.jobState({ current_status: "running" }), "running");
+assert.equal(mjLogic.jobState({ current_status: "failed" }), "failed");
+assert.equal(mjLogic.jobState({ current_status: "moderated" }), "failed");
+assert.deepEqual(mjLogic.readJobStatus(newId, 200, [{ id: newId, current_status: "completed" }]), {
+  state: "done",
+  status: "completed",
+});
+assert.deepEqual(mjLogic.readJobStatus(newId, 200, [{ id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", current_status: "completed" }]), {
+  state: "missing",
+});
+assert.deepEqual(mjLogic.readJobStatus(newId, 401, null), { error: "session" });
+assert.equal(mjLogic.JOB_STATUS_SOURCE, "useJobSubmitter_fetchJobStatus");
+assert.equal(mjLogic.capturedJobId([]), null);
+assert.equal(mjLogic.capturedJobId([{ status: 200, body: { success: [{ job_id: newId }] } }])?.jobId, newId);
+const candidates = mjLogic.fullImageCandidates(newId);
+assert.equal(candidates.length, 4);
+assert.deepEqual(candidates[2], [
+  `https://cdn.midjourney.com/${newId}/0_2.png`,
+  `https://cdn.midjourney.com/${newId}/0_2.jpeg`,
+  `https://cdn.midjourney.com/${newId}/0_2.webp`,
+]);
 assert.equal(normalizeMidjourneySettings({ version: "8.2 --video" }).version, "8.2");
 assert.deepEqual(
   selectSeriesKeeps(
@@ -1244,33 +1235,6 @@ assert.deepEqual(
   ),
   ["only", "twin"],
 );
-assert.deepEqual(
-  imageUrlsFromJobStatus(
-    {
-      images: [
-        "https://cdn.midjourney.com/job123456/0_2.png",
-        "https://cdn.midjourney.com/job123456/grid.png",
-        "https://cdn.midjourney.com/job123456/0_0.png?token=1",
-        "https://cdn.midjourney.com/job123456/0_1.webp",
-        "https://cdn.midjourney.com/job123456/0_3.jpg",
-        "https://cdn.midjourney.com/job123456/video.mp4",
-      ],
-    },
-    "job123456",
-  ),
-  [
-    "https://cdn.midjourney.com/job123456/0_0.png?token=1",
-    "https://cdn.midjourney.com/job123456/0_1.webp",
-    "https://cdn.midjourney.com/job123456/0_2.png",
-    "https://cdn.midjourney.com/job123456/0_3.jpg",
-  ],
-);
-assert.deepEqual(imageUrlsFromJobStatus({ preview: "https://cdn.midjourney.com/job123456/grid.png" }, "job123456"), [
-  "https://cdn.midjourney.com/job123456/0_0.jpeg",
-  "https://cdn.midjourney.com/job123456/0_1.jpeg",
-  "https://cdn.midjourney.com/job123456/0_2.jpeg",
-  "https://cdn.midjourney.com/job123456/0_3.jpeg",
-]);
 assert.equal(readRankScore(101), 100);
 assert.equal(readRankScore(-3), 0);
 const rankedKeep = interpretReview('{"keep":true,"defect":"none","reason":"The picture is physically sound and shows no defect.","score":82}');

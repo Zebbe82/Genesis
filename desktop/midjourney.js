@@ -3,34 +3,37 @@ const http = require("node:http");
 const crypto = require("node:crypto");
 const {
   CHROME_UA,
+  JOB_STATUS_SOURCE,
   LOGIN_BANNER,
   PAGE_PROBE,
   SUBMIT_GAP_MS,
+  capturedJobId,
   classifySession,
   createSubmitLock,
-  claimNewJob,
-  imageCandidates,
-  ingest,
-  isJobDone,
-  isJobFailed,
+  fullImageCandidates,
+  isJobId,
   looksLikeGate,
+  readJobStatus,
+  readSubmitResult,
+  submitBody,
 } = require("./midjourney-logic");
 
 const PARTITION = "persist:midjourney";
 const HOME = "https://www.midjourney.com/imagine";
 const SITE = "https://www.midjourney.com";
+const MIN_IMAGE_BYTES = 8000;
 
 let bridgeUrl = "";
 let bridgeToken = "";
+let bridgeServer = null;
 let loginWindow = null;
 let workWindow = null;
 let opening = null;
 let trusted = false;
 let workPinned = false;
 let userAgentInstalled = false;
+let cachedUserId = "";
 const submitLock = createSubmitLock(SUBMIT_GAP_MS);
-const fileCache = new Map();
-const claimedJobIds = new Set();
 
 function mjSession() {
   return session.fromPartition(PARTITION);
@@ -161,223 +164,193 @@ async function currentLink() {
   };
 }
 
-const WATCHER_SOURCE = `(() => {
-  const ingest = ${ingest.toString()};
-  const root = window.__genesisMj || { ids: [], jobs: {}, installed: false };
-  root.ingest = ingest;
-  window.__genesisMj = root;
-  if (root.installed) return true;
-  root.installed = true;
-  function take(payload) {
-    try { ingest(root, payload); } catch (error) {}
-  }
-  const nativeFetch = window.fetch.bind(window);
-  window.fetch = function (...args) {
-    return nativeFetch(...args).then((response) => {
-      try {
-        response.clone().text().then(take).catch(() => undefined);
-      } catch (error) {}
-      return response;
-    });
-  };
-  const nativeSend = XMLHttpRequest.prototype.send;
-  XMLHttpRequest.prototype.send = function (...args) {
-    this.addEventListener("load", () => take(this.responseText));
-    return nativeSend.apply(this, args);
-  };
-  const NativeWS = window.WebSocket;
-  function WrappedWS(...args) {
-    const socket = new NativeWS(...args);
-    socket.addEventListener("message", (event) => take(event.data));
-    return socket;
-  }
-  WrappedWS.prototype = NativeWS.prototype;
-  window.WebSocket = WrappedWS;
-  const observe = new MutationObserver(() => scan());
-  function scan() {
-    const bits = [];
+/** Runs a fetch inside the logged-in midjourney.com page, so cookies and Cloudflare clearance apply. */
+async function pageJson(win, path, init, timeoutMs = 30_000) {
+  const source = `(async () => {
+    const init = ${JSON.stringify(init || {})};
     try {
-      const entries = performance.getEntriesByType("resource");
-      for (const entry of entries) if (entry && entry.name) bits.push(entry.name);
-    } catch (error) {}
-    const nodes = document.querySelectorAll("img,source,a,[data-job-id],[style*='cdn.midjourney.com']");
-    for (const node of nodes) {
-      bits.push(node.currentSrc || node.src || node.href || "");
-      bits.push(node.srcset || "");
-      const style = node.getAttribute ? node.getAttribute("style") || "" : "";
-      if (style) bits.push(style);
-      const dataId = node.getAttribute ? node.getAttribute("data-job-id") || "" : "";
-      if (dataId) bits.push("/jobs/" + dataId);
+      const response = await fetch(${JSON.stringify(path)}, {
+        method: init.method || "GET",
+        credentials: "include",
+        headers: { "Content-Type": "application/json", "X-CSRF-Protection": "1" },
+        body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      });
+      let body = null;
+      try { body = await response.json(); } catch (error) {}
+      return { status: response.status, body };
+    } catch (error) {
+      return { status: 0, body: null, network: String(error && error.message || error) };
     }
-    take(bits.join("\\n"));
-    const cards = [];
-    const seen = {};
-    for (const img of document.querySelectorAll("img")) {
-      const src = (img.currentSrc || img.src || "") + " " + (img.srcset || "");
-      const match = /cdn\\.midjourney\\.com\\/([0-9a-f-]{36})\\//i.exec(src);
-      if (!match) continue;
-      const id = match[1].toLowerCase();
-      if (seen[id]) continue;
-      seen[id] = true;
-      const card = img.closest("article, li, a, div") || img.parentElement;
-      const text = card && card.innerText ? card.innerText.slice(0, 400) : "";
-      const html = card && card.innerHTML ? card.innerHTML.slice(0, 600) : "";
-      const inProgress = /<video/i.test(html) || /\\b\\d{1,2}%\\b|\\b(?:waiting|starting|queued|running)\\b/i.test(text);
-      cards.push({ id: id, inProgress: inProgress });
-    }
-    if (cards.length) take(JSON.stringify({ cards: cards }));
+  })()`;
+  return withTimeout(win.webContents.executeJavaScript(source, true), timeoutMs, "timeout");
+}
+
+async function accountId(win) {
+  if (cachedUserId) return cachedUserId;
+  const account = await pageJson(win, "/api/user-account");
+  if (account.status === 401 || account.status === 403) return { error: "session" };
+  const id = account.body && account.body.user ? String(account.body.user.mjId || "") : "";
+  if (isJobId(id)) cachedUserId = id;
+  return cachedUserId;
+}
+
+const CAPTURE_SOURCE = `(() => {
+  const root = window.__genesisSubmit || (window.__genesisSubmit = { seen: [], installed: false });
+  if (!root.installed) {
+    root.installed = true;
+    const nativeFetch = window.fetch;
+    window.fetch = function (input, init) {
+      const pending = nativeFetch.apply(this, arguments);
+      try {
+        const url = typeof input === "string" ? input : input && input.url;
+        if (url && String(url).includes("/api/submit-jobs")) {
+          pending
+            .then((response) => response.clone().json().then((body) => root.seen.push({ status: response.status, body })))
+            .catch(() => undefined);
+        }
+      } catch (error) {}
+      return pending;
+    };
   }
-  root.scan = scan;
-  if (document.documentElement) observe.observe(document.documentElement, { subtree: true, childList: true, attributes: true });
-  scan();
+  root.seen = [];
+  const field = document.querySelector("#desktop_input_bar") || document.querySelector("textarea");
+  if (!field) return false;
+  field.focus();
+  if (typeof field.select === "function") field.select();
   return true;
 })()`;
 
-async function installWatcher(win) {
-  await win.webContents.executeJavaScript(WATCHER_SOURCE, true);
-  await win.webContents.executeJavaScript(
-    "window.__genesisMj && window.__genesisMj.scan && window.__genesisMj.scan()",
-    true,
-  );
+/** Types into the imagine box like a person and reads the job id from the captured submit response. */
+async function typedSubmit(win, prompt) {
+  const ready = await win.webContents.executeJavaScript(CAPTURE_SOURCE, true);
+  if (!ready) return { error: "failed", detail: "no prompt box" };
+  win.webContents.focus();
+  await win.webContents.insertText(prompt);
+  await delay(400);
+  win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Return" });
+  win.webContents.sendInputEvent({ type: "char", keyCode: "\r" });
+  win.webContents.sendInputEvent({ type: "keyUp", keyCode: "Return" });
+  const deadline = Date.now() + 25_000;
+  while (Date.now() < deadline) {
+    const seen = await win.webContents.executeJavaScript("window.__genesisSubmit ? window.__genesisSubmit.seen : []", true);
+    const result = capturedJobId(seen);
+    if (result) return result;
+    await delay(500);
+  }
+  return { error: "failed", detail: "no job id" };
 }
 
-async function attachNetwork(win) {
-  if (win.isDestroyed() || win.__genesisNet) return;
-  try {
-    win.webContents.debugger.attach("1.3");
-  } catch (error) {
-    if (!String(error && error.message).includes("Already attached")) return;
+async function pageIsGate(win) {
+  if (!win || win.isDestroyed()) return false;
+  const url = win.webContents.getURL();
+  const title = win.webContents.getTitle();
+  if (looksLikeGate(url, title)) return true;
+  const page = await readPage(win);
+  return Boolean(page && looksLikeGate(page.url, page.title));
+}
+
+async function readyWorkWindow() {
+  const win = await ensureWorkWindow();
+  if (!onSite(win.webContents.getURL())) await win.loadURL(HOME);
+  if (await pageIsGate(win)) {
+    await revealGate(win);
+    return { error: "session" };
   }
-  win.__genesisNet = true;
-  try {
-    await win.webContents.debugger.sendCommand("Network.enable");
-  } catch {
-    return;
-  }
-  win.webContents.debugger.on("message", (_event, method, params) => {
-    if (method !== "Network.responseReceived" || win.isDestroyed()) return;
-    const url = params && params.response ? params.response.url : "";
-    if (!/midjourney\.com/i.test(url || "")) return;
-    void win.webContents.debugger
-      .sendCommand("Network.getResponseBody", { requestId: params.requestId })
-      .then((body) => {
-        if (!body || win.isDestroyed()) return;
-        const payload = JSON.stringify(body.body || "");
-        return win.webContents.executeJavaScript(
-          `window.__genesisMj && window.__genesisMj.ingest && window.__genesisMj.ingest(window.__genesisMj, ${payload})`,
-          true,
-        );
-      })
-      .catch(() => undefined);
+  if (!workPinned && win.isVisible()) win.hide();
+  return { win };
+}
+
+async function submitJob(prompt, mode) {
+  return submitLock.run(async () => {
+    const link = await currentLink();
+    if (!link.ready && !link.connected) return { error: "session" };
+    const opened = await readyWorkWindow();
+    if (opened.error) return opened;
+    const win = opened.win;
+    const userId = await accountId(win);
+    if (userId && typeof userId === "object") return userId;
+    if (userId) {
+      const sent = await pageJson(win, "/api/submit-jobs", { method: "POST", body: submitBody(prompt, mode, userId) });
+      const result = readSubmitResult(sent.status, sent.body);
+      if (result.jobId || result.error === "session") return result;
+      if (sent.status >= 200 && sent.status < 300) return result;
+    }
+    return typedSubmit(win, prompt);
   });
 }
 
-async function readBook(win) {
+async function jobStatus(jobId) {
+  const opened = await readyWorkWindow();
+  if (opened.error) return opened;
+  const answer = await pageJson(opened.win, "/api/job-status", {
+    method: "POST",
+    body: { jobIds: [jobId], _frontend_source: JOB_STATUS_SOURCE },
+  });
+  return readJobStatus(jobId, answer.status, answer.body);
+}
+
+function imageBytes(type, bytes) {
+  if (bytes.length < MIN_IMAGE_BYTES) return null;
+  if (type && !type.startsWith("image/") && !type.includes("octet-stream")) return null;
+  return bytes;
+}
+
+async function downloadOne(url, win) {
   try {
-    await win.webContents.executeJavaScript(
-      "window.__genesisMj && window.__genesisMj.scan && window.__genesisMj.scan()",
+    const response = await mjSession().fetch(url, {
+      headers: {
+        "user-agent": CHROME_UA,
+        accept: "image/avif,image/webp,image/png,image/jpeg,*/*",
+        referer: "https://www.midjourney.com/",
+      },
+    });
+    if (response.ok) {
+      const got = imageBytes(response.headers.get("content-type") || "", Buffer.from(await response.arrayBuffer()));
+      if (got) return got;
+    } else if (response.status === 404) {
+      return null;
+    }
+  } catch {
+    // The page fetch below uses the logged-in cookies when session.fetch is blocked.
+  }
+  if (!win || win.isDestroyed()) return null;
+  try {
+    const result = await win.webContents.executeJavaScript(
+      `fetch(${JSON.stringify(url)}, { credentials: "include" }).then(async (response) => {
+        if (!response.ok) return null;
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (bytes.length < ${MIN_IMAGE_BYTES}) return null;
+        let binary = "";
+        const step = 32768;
+        for (let index = 0; index < bytes.length; index += step) binary += String.fromCharCode.apply(null, bytes.subarray(index, index + step));
+        return btoa(binary);
+      }).catch(() => null)`,
       true,
     );
+    if (typeof result === "string" && result.length > 32) {
+      return imageBytes("", Buffer.from(result, "base64"));
+    }
   } catch {
-    // The watcher may still be installing. The book below is whatever was captured.
+    return null;
   }
-  const book = await win.webContents.executeJavaScript(
-    "window.__genesisMj ? { ids: window.__genesisMj.ids.slice(), jobs: window.__genesisMj.jobs } : { ids: [], jobs: {} }",
-    true,
-  );
-  return book && typeof book === "object" ? book : { ids: [], jobs: {} };
+  return null;
 }
 
-async function jobSnapshot(win, jobId) {
-  const payload = JSON.stringify(jobId);
-  const job = await win.webContents.executeJavaScript(
-    `window.__genesisMj && window.__genesisMj.jobs ? window.__genesisMj.jobs[${payload}] : null`,
-    true,
-  );
-  return job && typeof job === "object" ? job : null;
-}
-
-function fillScript(prompt) {
-  return `(() => {
-    const prompt = ${JSON.stringify(prompt)};
-    function visible(node) {
-      if (!node || !node.getBoundingClientRect) return false;
-      const box = node.getBoundingClientRect();
-      return box.width > 40 && box.height > 8;
+/** Four separate full-size files, png first. Called only after job-status says completed. */
+async function jobFiles(jobId) {
+  const opened = await readyWorkWindow();
+  const win = opened.win || null;
+  const images = [];
+  for (const candidates of fullImageCandidates(jobId)) {
+    let got = null;
+    for (const url of candidates) {
+      got = await downloadOne(url, win);
+      if (got) break;
     }
-    const nodes = Array.from(document.querySelectorAll("textarea, [contenteditable='true'], input[type='text'], input:not([type])"));
-    const field = nodes.find(visible) || nodes[0];
-    if (!field) return { ok: false, reason: "no prompt box" };
-    field.focus();
-    if (field.isContentEditable) {
-      const selection = window.getSelection();
-      const range = document.createRange();
-      range.selectNodeContents(field);
-      selection.removeAllRanges();
-      selection.addRange(range);
-      document.execCommand("insertText", false, prompt);
-      field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: prompt }));
-    } else {
-      const proto = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, "value") && Object.getOwnPropertyDescriptor(proto, "value").set;
-      if (setter) setter.call(field, prompt);
-      else field.value = prompt;
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-      field.dispatchEvent(new Event("change", { bubbles: true }));
-    }
-    const enter = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
-    field.dispatchEvent(new KeyboardEvent("keydown", enter));
-    field.dispatchEvent(new KeyboardEvent("keypress", enter));
-    field.dispatchEvent(new KeyboardEvent("keyup", enter));
-    const form = field.closest ? field.closest("form") : null;
-    const button = (form && form.querySelector("button")) ||
-      document.querySelector("button[type='submit'], button[aria-label*='submit' i], button[aria-label*='imagine' i], button[aria-label*='send' i]");
-    if (button) button.click();
-    return { ok: true };
-  })()`;
-}
-
-function apiScript(prompt, mode) {
-  return `(() => {
-    const prompt = ${JSON.stringify(prompt)};
-    const mode = ${JSON.stringify(mode)};
-    function userId() {
-      for (const node of document.querySelectorAll("script")) {
-        const text = node.textContent || "";
-        if (!text.includes("initialAuthUser")) continue;
-        try {
-          const data = JSON.parse(text);
-          if (data && data.initialAuthUser && data.initialAuthUser.id) return String(data.initialAuthUser.id);
-        } catch (error) {}
-      }
-      return "";
-    }
-    const id = userId();
-    if (!id) return Promise.resolve({ error: "session" });
-    return fetch("/api/submit-jobs", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-csrf-protection": "1" },
-      credentials: "include",
-      body: JSON.stringify({
-        f: { mode: mode, private: false },
-        channelId: "singleplayer_" + id,
-        metadata: { imagePrompts: 0, imageReferences: 0, characterReferences: 0, depthReferences: 0 },
-        t: "imagine",
-        prompt: prompt
-      })
-    }).then(async (response) => {
-      if (response.status === 401 || response.status === 403) return { error: "session" };
-      if (!response.ok) return { error: "failed", detail: "submit " + response.status };
-      const body = await response.json();
-      const success = body && Array.isArray(body.success) ? body.success[0] : null;
-      if (body && Array.isArray(body.failure) && body.failure.length > 0 && !success) {
-        const reason = body.failure[0] && (body.failure[0].error || body.failure[0].message);
-        return { error: "failed", detail: reason ? String(reason) : "rejected" };
-      }
-      if (!success || !success.job_id) return { error: "failed", detail: "no job" };
-      return { jobId: String(success.job_id) };
-    }).catch(() => ({ error: "failed", detail: "network" }));
-  })()`;
+    if (!got) return { error: "download", detail: `slot ${images.length}` };
+    images.push(got.toString("base64"));
+  }
+  return { images };
 }
 
 async function injectBanner(win) {
@@ -409,10 +382,6 @@ function wireWindow(win, { showOnGate, banner }) {
       if (showOnGate && looksLikeGate(url, title)) {
         if (!win.isDestroyed()) win.show();
         await injectBanner(win);
-      }
-      if (!win.isDestroyed() && onSite(url)) {
-        await installWatcher(win).catch(() => undefined);
-        await attachNetwork(win).catch(() => undefined);
       }
     })();
   };
@@ -491,6 +460,7 @@ function openLoginWindow() {
     void injectBanner(loginWindow);
     return;
   }
+  cachedUserId = "";
   loginWindow = createWindow({ show: true, title: LOGIN_BANNER, banner: true });
   loginWindow.webContents.setWindowOpenHandler(() => ({
     action: "allow",
@@ -528,184 +498,6 @@ function showWorkWindow() {
   });
 }
 
-async function pageIsGate(win) {
-  if (!win || win.isDestroyed()) return false;
-  const url = win.webContents.getURL();
-  const title = win.webContents.getTitle();
-  if (looksLikeGate(url, title)) return true;
-  const page = await readPage(win);
-  return Boolean(page && looksLikeGate(page.url, page.title));
-}
-
-async function pressEnter(win) {
-  try {
-    win.webContents.focus();
-    win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Enter" });
-    win.webContents.sendInputEvent({ type: "keyUp", keyCode: "Enter" });
-  } catch {
-    // The page also receives a DOM Enter event from the fill script.
-  }
-}
-
-async function submitOne(win, prompt, mode, timeoutMs) {
-  if (await pageIsGate(win)) {
-    await revealGate(win);
-    return { error: "session" };
-  }
-  if (!onSite(win.webContents.getURL())) await win.loadURL(HOME);
-  if (!workPinned && win.isVisible()) win.hide();
-  await installWatcher(win);
-  await attachNetwork(win);
-  const before = await readBook(win);
-  const known = before.ids || [];
-  const filled = await win.webContents.executeJavaScript(fillScript(prompt), true);
-  await pressEnter(win);
-  let jobId = "";
-  if (!filled || filled.ok === false) {
-    const api = await win.webContents.executeJavaScript(apiScript(prompt, mode), true);
-    if (api && api.error === "session") return { error: "session" };
-    if (api && api.jobId) jobId = String(api.jobId).toLowerCase();
-    if (!jobId && api && api.error) return api;
-  }
-  const claimDeadline = Date.now() + Math.max(20_000, Math.min(Number(timeoutMs) || 90_000, 90_000));
-  while (!jobId && Date.now() < claimDeadline) {
-    const book = await readBook(win);
-    jobId = claimNewJob({ known, claimed: [...claimedJobIds], book, prompt });
-    if (jobId) break;
-    await delay(1500);
-  }
-  if (!jobId) return { error: "failed", detail: filled && filled.reason ? filled.reason : "no job" };
-  jobId = String(jobId).toLowerCase();
-  claimedJobIds.add(jobId);
-  return { jobId };
-}
-
-async function waitForJob(win, jobId, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  let latest = null;
-  const probes = [
-    `https://cdn.midjourney.com/${jobId}/0_0.jpeg`,
-    `https://cdn.midjourney.com/${jobId}/0_0_2048_N.webp`,
-    `https://cdn.midjourney.com/${jobId}/0_0_1024_N.webp`,
-    `https://cdn.midjourney.com/${jobId}/0_0.png`,
-    `https://cdn.midjourney.com/${jobId}/0_0.webp`,
-  ];
-  while (Date.now() < deadline) {
-    if (win.isDestroyed()) return { error: "failed", detail: "window" };
-    if (await pageIsGate(win)) {
-      await revealGate(win);
-      return { error: "session" };
-    }
-    const book = await readBook(win);
-    latest = book.jobs && book.jobs[jobId] ? book.jobs[jobId] : await jobSnapshot(win, jobId);
-    if (isJobFailed(latest)) return { error: "failed", detail: latest && latest.state ? latest.state : "failed" };
-    const ready = latest && ["0", "1", "2", "3"].every((index) => latest.urls && latest.urls[index]);
-    if (ready) {
-      for (const url of probes) {
-        const probed = await downloadOne(url, win);
-        if (probed) return { job: { ...latest, probed: true, state: latest.state || "completed" } };
-      }
-    }
-    if (isJobDone(latest)) return { job: latest };
-    await delay(1500);
-  }
-  return { error: "timeout", detail: latest && latest.state ? latest.state : "timeout" };
-}
-
-async function downloadOne(url, win) {
-  try {
-    const response = await mjSession().fetch(url, {
-      headers: {
-        "user-agent": CHROME_UA,
-        accept: "image/avif,image/webp,image/png,image/jpeg,*/*",
-        referer: "https://www.midjourney.com/",
-      },
-    });
-    if (response.ok) {
-      const type = response.headers.get("content-type") || "";
-      if (!type || type.startsWith("image/") || type.includes("octet-stream")) {
-        const bytes = Buffer.from(await response.arrayBuffer());
-        if (bytes.length >= 8000) return bytes;
-      }
-    }
-  } catch {
-    // The page fetch below uses the logged-in cookies when session.fetch is blocked.
-  }
-  if (!win || win.isDestroyed()) return null;
-  try {
-    const encoded = JSON.stringify(url);
-    const result = await win.webContents.executeJavaScript(
-      `fetch(${encoded}, { credentials: "include" }).then(async (response) => {
-        if (!response.ok) return null;
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        if (bytes.length < 8000) return null;
-        let binary = "";
-        const step = 32768;
-        for (let index = 0; index < bytes.length; index += step) binary += String.fromCharCode.apply(null, bytes.subarray(index, index + step));
-        return btoa(binary);
-      }).catch(() => null)`,
-      true,
-    );
-    if (typeof result === "string" && result.length > 32) {
-      const bytes = Buffer.from(result, "base64");
-      if (bytes.length >= 8000) return bytes;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-async function downloadQuad(win, jobId, job) {
-  const hinted = job && job.urls ? Object.values(job.urls) : [];
-  const groups = imageCandidates(jobId, hinted);
-  const buffers = [];
-  for (const candidates of groups) {
-    let got = null;
-    for (const url of candidates) {
-      try {
-        got = await downloadOne(url, win);
-      } catch {
-        got = null;
-      }
-      if (got) break;
-    }
-    if (!got) return null;
-    buffers.push(got);
-  }
-  return buffers;
-}
-
-async function runJob(prompt, mode, timeoutMs) {
-  const submitted = await submitLock.run(async () => {
-    const link = await currentLink();
-    if (!link.ready && !link.connected) return { error: "session" };
-    const win = await ensureWorkWindow();
-    return submitOne(win, prompt, mode, timeoutMs);
-  });
-  if (!submitted || submitted.error || !submitted.jobId) return submitted || { error: "failed", detail: "empty" };
-  const win = await ensureWorkWindow();
-  const waited = await waitForJob(win, submitted.jobId, timeoutMs);
-  if (waited.error) return { jobId: submitted.jobId, ...waited };
-  const buffers = await downloadQuad(win, submitted.jobId, waited.job);
-  if (!buffers) return { error: "download", detail: "incomplete", jobId: submitted.jobId };
-  const images = buffers.map((buffer) => buffer.toString("base64"));
-  fileCache.set(submitted.jobId, images);
-  const urls = imageCandidates(submitted.jobId, waited.job && waited.job.urls ? Object.values(waited.job.urls) : []).map(
-    (group) => group[0],
-  );
-  return { jobId: submitted.jobId, status: { urls, state: waited.job && waited.job.state ? waited.job.state : "completed" }, images };
-}
-
-function allowedFileUrl(url) {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === "https:" && /(^|\.)midjourney\.com$/i.test(parsed.hostname);
-  } catch {
-    return false;
-  }
-}
-
 function startBridge() {
   const token = crypto.randomBytes(24).toString("hex");
   const server = http.createServer(async (req, res) => {
@@ -724,41 +516,25 @@ function startBridge() {
         send(res, 200, { shown: true });
         return;
       }
-      if (req.method === "POST" && req.url === "/job") {
+      if (req.method === "POST" && req.url === "/submit") {
         const payload = JSON.parse(await readBody(req, 64 * 1024));
-        const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
+        const prompt = typeof payload.prompt === "string" ? payload.prompt.trim() : "";
         const mode = payload.mode === "relaxed" ? "relaxed" : "fast";
-        const timeoutMs = Math.min(50 * 60 * 1000, Math.max(60_000, Number(payload.timeoutMs) || 0));
-        if (!prompt.trim()) {
+        if (!prompt) {
           send(res, 400, { error: "failed", detail: "empty prompt" });
           return;
         }
-        const result = await runJob(prompt, mode, timeoutMs);
-        send(res, 200, result && typeof result === "object" ? result : { error: "failed", detail: "empty" });
+        send(res, 200, await submitJob(prompt, mode));
         return;
       }
-      if (req.method === "POST" && req.url === "/files") {
+      if (req.method === "POST" && (req.url === "/status" || req.url === "/files")) {
         const payload = JSON.parse(await readBody(req, 64 * 1024));
-        const urls = Array.isArray(payload.urls) ? payload.urls.filter(allowedFileUrl).slice(0, 4) : [];
-        if (urls.length !== 4) {
-          send(res, 200, { error: "download", detail: "urls" });
+        const jobId = typeof payload.jobId === "string" ? payload.jobId.toLowerCase() : "";
+        if (!isJobId(jobId)) {
+          send(res, 400, { error: "failed", detail: "job id" });
           return;
         }
-        const cachedKey = typeof payload.jobId === "string" ? payload.jobId.toLowerCase() : "";
-        if (cachedKey && fileCache.has(cachedKey)) {
-          send(res, 200, { images: fileCache.get(cachedKey) });
-          return;
-        }
-        const buffers = [];
-        for (const url of urls) {
-          const bytes = await downloadOne(url);
-          if (!bytes) {
-            send(res, 200, { error: "download", detail: "incomplete" });
-            return;
-          }
-          buffers.push(bytes.toString("base64"));
-        }
-        send(res, 200, { images: buffers });
+        send(res, 200, req.url === "/status" ? await jobStatus(jobId) : await jobFiles(jobId));
         return;
       }
       send(res, 404, { error: "missing" });
@@ -767,6 +543,7 @@ function startBridge() {
       send(res, 200, { error: message === "timeout" ? "timeout" : "failed", detail: message === "timeout" ? "timeout" : "bridge" });
     }
   });
+  bridgeServer = server;
   server.listen(0, "127.0.0.1");
   return new Promise((resolve) => {
     server.on("listening", () => {
@@ -792,6 +569,20 @@ async function installMidjourney(ipcMain) {
   });
 }
 
+/** Hidden windows and the bridge socket would otherwise keep the process alive after the main window closes. */
+function shutdownMidjourney() {
+  for (const win of [loginWindow, workWindow]) {
+    if (win && !win.isDestroyed()) win.destroy();
+  }
+  loginWindow = null;
+  workWindow = null;
+  if (bridgeServer) {
+    bridgeServer.close();
+    if (typeof bridgeServer.closeAllConnections === "function") bridgeServer.closeAllConnections();
+    bridgeServer = null;
+  }
+}
+
 function midjourneyEnv(env) {
   if (!bridgeUrl || !bridgeToken) return env;
   env.LOTTO_MJ_BRIDGE = bridgeUrl;
@@ -799,4 +590,4 @@ function midjourneyEnv(env) {
   return env;
 }
 
-module.exports = { installMidjourney, midjourneyEnv };
+module.exports = { installMidjourney, midjourneyEnv, shutdownMidjourney };

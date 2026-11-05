@@ -27,6 +27,7 @@ export const midjourneyImageProvider: ImageProvider = {
       prompt: request.prompt,
       mode: request.midjourneyMode === "relaxed" ? "relaxed" : "fast",
       signal: request.signal,
+      onSubmitted: (jobId) => console.log(`[midjourney] submitted job ${jobId}`),
     });
   },
 };

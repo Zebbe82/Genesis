@@ -128,15 +128,17 @@ function midjourneyHdFlag(version: string): string {
 
 /**
  * Parameters follow the planner prompt. They do not rewrite the scene.
- * Flags are the website's own switches: ratio, version, raw, stylize, weird, variety, speed, HD.
+ * Flags use the spelling the website itself stores in full_command
+ * (--raw, --stylize, --weird, --chaos), because jobs go straight to its submit endpoint.
  */
 export function accompanyMidjourneyPrompt(prompt: string, settings: MidjourneySettings, aspectRatio: string): string {
   const body = prompt.trim();
+  const major = Number(settings.version.split(".")[0]);
   const parts = [`--ar ${aspectRatio.trim()}`, `--v ${settings.version}`];
-  if (settings.raw) parts.push("--style raw");
-  parts.push(`--s ${MJ_STYLIZE[settings.stylize]}`);
-  if (settings.weird > 0) parts.push(`--w ${settings.weird}`);
-  if (settings.variety > 0) parts.push(`--c ${settings.variety}`);
+  if (settings.raw) parts.push(Number.isFinite(major) && major >= 8 ? "--raw" : "--style raw");
+  parts.push(`--stylize ${MJ_STYLIZE[settings.stylize]}`);
+  if (settings.weird > 0) parts.push(`--weird ${settings.weird}`);
+  if (settings.variety > 0) parts.push(`--chaos ${settings.variety}`);
   parts.push(settings.speed === "relax" ? "--relax" : "--fast");
   if (settings.hd) parts.push(midjourneyHdFlag(settings.version));
   return `${body} ${parts.join(" ")}`.trim();
@@ -312,89 +314,23 @@ export async function driveMidjourneyJobs(input: {
   return { keptIds, peakInFlight, jobsStarted, error };
 }
 
-const IMAGE_EXT = /\.(?:png|jpe?g|webp)(?:$|\?)/i;
-
-function cleanUrl(value: string): string {
-  return value.replace(/\\u0026/g, "&").replace(/[),.;]+$/g, "");
-}
-
-function collectUrls(value: unknown, found: string[]): void {
-  if (typeof value === "string") {
-    const matches = value.match(/https?:\/\/[^\s"'<>]+/gi);
-    if (matches) found.push(...matches.map(cleanUrl));
-    return;
-  }
-  if (!value || typeof value !== "object") return;
-  if (Array.isArray(value)) {
-    for (const item of value) collectUrls(item, found);
-    return;
-  }
-  for (const item of Object.values(value as Record<string, unknown>)) collectUrls(item, found);
-}
-
-function isVideoUrl(url: string): boolean {
-  return /\.(?:mp4|webm|mov)(?:$|\?)/i.test(url) || /\/video(?:\/|$)/i.test(url);
-}
-
-function downloadIndex(url: string): { index: number; rank: number } | null {
-  try {
-    const match = /\/0_([0-3])(?:_(\d+)_N)?\.(?:png|jpe?g|webp)$/i.exec(new URL(url).pathname);
-    if (!match) return null;
-    return { index: Number(match[1]), rank: match[2] ? Number(match[2]) : 10_000 };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The four Download-button files. A single collage URL is not split or cropped.
- * When the job payload names 0_0 … 0_3, those win. Otherwise the four CDN files
- * for the job id are the same download targets.
- */
-export function imageUrlsFromJobStatus(status: unknown, jobId: string): string[] {
-  const found: string[] = [];
-  collectUrls(status, found);
-  const images = [...new Set(found.filter((url) => IMAGE_EXT.test(url) && !isVideoUrl(url)))];
-  const byIndex = new Map<number, { url: string; rank: number }>();
-  for (const url of images) {
-    const found = downloadIndex(url);
-    if (!found) continue;
-    const current = byIndex.get(found.index);
-    if (!current || found.rank > current.rank) byIndex.set(found.index, { url, rank: found.rank });
-  }
-  if (byIndex.size === 4) return [0, 1, 2, 3].map((index) => byIndex.get(index)?.url as string);
-  if (/^[A-Za-z0-9_-]{8,}$/.test(jobId)) {
-    return [0, 1, 2, 3].map((index) => `https://cdn.midjourney.com/${jobId}/0_${index}.jpeg`);
-  }
-  return [];
-}
-
-export function midjourneyFileUrls(urls: readonly string[]): string[] {
-  const accepted: string[] = [];
-  for (const url of urls) {
-    try {
-      const parsed = new URL(url);
-      if (parsed.protocol !== "https:") continue;
-      if (!/(^|\.)midjourney\.com$/i.test(parsed.hostname)) continue;
-      if (isVideoUrl(parsed.href)) continue;
-      accepted.push(parsed.href);
-    } catch {
-      continue;
-    }
-    if (accepted.length === MJ_IMAGES_PER_JOB) break;
-  }
-  return accepted;
-}
-
 type BridgePayload = {
   error?: string;
   detail?: string;
   jobId?: string;
-  status?: unknown;
+  state?: "done" | "failed" | "running" | "missing";
+  status?: string;
   images?: unknown;
   connected?: boolean;
   ready?: boolean;
 };
+
+const SUBMIT_CALL_MS = 120_000;
+const STATUS_CALL_MS = 30_000;
+const FILES_CALL_MS = 180_000;
+const STATUS_POLL_MS = 2500;
+/** A job the site never lists is treated as lost after this long. */
+const MISSING_JOB_MS = 3 * 60 * 1000;
 
 let connectionCache: { at: number; connected: boolean; ready: boolean } | null = null;
 
@@ -417,9 +353,13 @@ function bridgeUrl(path: string): string | null {
   return `${base}${path}`;
 }
 
-async function bridgeFetch(path: string, init?: { method?: string; body?: unknown; signal?: AbortSignal }): Promise<BridgePayload> {
+async function bridgeFetch(
+  path: string,
+  init?: { method?: string; body?: unknown; signal?: AbortSignal; timeoutMs?: number },
+): Promise<BridgePayload> {
   const url = bridgeUrl(path);
   if (!url) return { error: "offline" };
+  const limit = AbortSignal.timeout(init?.timeoutMs ?? STATUS_CALL_MS);
   const response = await fetch(url, {
     method: init?.method ?? "GET",
     headers: {
@@ -427,7 +367,7 @@ async function bridgeFetch(path: string, init?: { method?: string; body?: unknow
       "x-genesis-mj": process.env.LOTTO_MJ_BRIDGE_TOKEN ?? "",
     },
     body: init?.body === undefined ? undefined : JSON.stringify(init.body),
-    signal: init?.signal,
+    signal: init?.signal ? AbortSignal.any([init.signal, limit]) : limit,
     cache: "no-store",
   });
   const payload = (await response.json().catch(() => null)) as BridgePayload | null;
@@ -470,26 +410,20 @@ export async function requestMidjourneyImages(input: {
   prompt: string;
   mode: "fast" | "relaxed";
   signal?: AbortSignal;
+  onSubmitted?: (jobId: string) => void;
 }): Promise<Buffer[]> {
   const link = await refreshMidjourneyLink(0);
   if (!midjourneyBridgeConfigured() || !link.ready) {
     markMidjourneyDisconnected();
     throw new MidjourneySessionError(MJ_NOT_CONNECTED);
   }
-  const timeoutMs = input.mode === "relaxed" ? 45 * 60 * 1000 : 8 * 60 * 1000;
-  const job = await bridgeFetch("/job", {
+  const timeoutMs = input.mode === "relaxed" ? 45 * 60 * 1000 : 15 * 60 * 1000;
+  const job = await bridgeFetch("/submit", {
     method: "POST",
-    body: { prompt: input.prompt, mode: input.mode, timeoutMs },
+    body: { prompt: input.prompt, mode: input.mode },
     signal: input.signal,
+    timeoutMs: SUBMIT_CALL_MS,
   });
-  if (Array.isArray(job.images) && job.images.length === MJ_IMAGES_PER_JOB && !job.error) {
-    const direct = job.images.map((item) => {
-      if (typeof item !== "string" || item.length < 32) return null;
-      const buffer = Buffer.from(item, "base64");
-      return buffer.length > 32 ? buffer : null;
-    });
-    if (direct.every((item) => item)) return direct as Buffer[];
-  }
   if (job.error === "session") {
     markMidjourneyDisconnected();
     throw new MidjourneySessionError(MJ_SESSION_EXPIRED);
@@ -497,14 +431,32 @@ export async function requestMidjourneyImages(input: {
   if (job.error || !job.jobId) {
     throw new Error(job.detail ? `Midjourney job failed (${job.detail}).` : "Midjourney did not accept the job.");
   }
-  const urls = midjourneyFileUrls(imageUrlsFromJobStatus(job.status, job.jobId));
-  if (urls.length !== MJ_IMAGES_PER_JOB) {
-    throw new Error("Midjourney did not return four image files.");
+  const jobId = job.jobId;
+  input.onSubmitted?.(jobId);
+  const started = Date.now();
+  let lastSeen = started;
+  for (;;) {
+    if (input.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const status = await bridgeFetch("/status", { method: "POST", body: { jobId }, signal: input.signal });
+    if (status.error === "session") {
+      markMidjourneyDisconnected();
+      throw new MidjourneySessionError(MJ_SESSION_EXPIRED);
+    }
+    if (status.state === "done") break;
+    if (status.state === "failed") {
+      throw new Error(`Midjourney job failed (${status.status || "failed"}).`);
+    }
+    const now = Date.now();
+    if (status.state !== "missing") lastSeen = now;
+    if (now - lastSeen > MISSING_JOB_MS) throw new Error("Midjourney lost the job.");
+    if (now - started > timeoutMs) throw new Error("Midjourney job timed out.");
+    await new Promise((resolve) => setTimeout(resolve, STATUS_POLL_MS));
   }
   const files = await bridgeFetch("/files", {
     method: "POST",
-    body: { urls },
+    body: { jobId },
     signal: input.signal,
+    timeoutMs: FILES_CALL_MS,
   });
   if (files.error === "session") {
     markMidjourneyDisconnected();

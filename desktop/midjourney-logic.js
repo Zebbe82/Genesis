@@ -16,9 +16,16 @@ const COOKIE_NOISE =
 
 const AUTH_COOKIE = /session|auth|token|clerk|__client|jwt|sid|login|account|^mj|midjourney/i;
 
-const QUADRANT_RE =
-  /cdn\.midjourney\.com\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/0_([0-3])(?:_\d+_N)?\.(?:png|jpe?g|webp)/i;
-const STABLE_MS = 2500;
+const JOB_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The site's own job-status call is rejected without this field. */
+const JOB_STATUS_SOURCE = "useJobSubmitter_fetchJobStatus";
+
+/**
+ * Full-size files per grid slot, best first. The CDN caches a 404 for a file
+ * that was requested before the job finished, so later extensions are fallbacks.
+ */
+const FULL_IMAGE_EXTENSIONS = ["png", "jpeg", "webp"];
 
 function cookieName(cookie) {
   if (typeof cookie === "string") return cookie;
@@ -55,182 +62,85 @@ function classifySession({ cookies = [], page = null } = {}) {
   return { connected, ready, gate, hasCookies };
 }
 
-function createJobBook() {
-  return { ids: [], jobs: {} };
+function isJobId(value) {
+  return JOB_ID_RE.test(String(value || ""));
 }
 
-function isFullImageUrl(url) {
-  const text = String(url || "");
-  if (/grid|thumbnail|blur|progress/i.test(text)) return false;
-  return QUADRANT_RE.test(text);
+/** The body the website sends to /api/submit-jobs for one imagine prompt. */
+function submitBody(prompt, mode, userId) {
+  return {
+    f: { mode: mode === "relaxed" ? "relaxed" : "fast", private: false },
+    channelId: `singleplayer_${userId}`,
+    metadata: {
+      isMobile: null,
+      imagePrompts: 0,
+      imageReferences: 0,
+      characterReferences: 0,
+      depthReferences: 0,
+      lightboxOpen: null,
+    },
+    t: "imagine",
+    prompt,
+  };
 }
 
-/**
- * Pull job ids, completion, and the four full CDN files out of a response body.
- * This function is copied into the Midjourney page, so it cannot call helpers.
- */
-function ingest(book, text) {
-  if (!book) return book;
-  if (!Array.isArray(book.ids)) book.ids = [];
-  if (!book.jobs) book.jobs = {};
-  const now = Date.now();
-  const idRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  const urlRe =
-    /https?:\/\/cdn\.midjourney\.com\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/0_([0-3])(?:_\d+_N)?\.(?:png|jpe?g|webp)(?:\?[^"'\s)]*)?/gi;
-  function ensure(id) {
-    const key = String(id || "").toLowerCase();
-    if (!idRe.test(key)) return "";
-    if (!book.jobs[key]) book.jobs[key] = { urls: {}, state: "", prompt: "", inProgress: false, firstCompleteAt: 0 };
-    if (!book.ids.includes(key)) book.ids.push(key);
-    return key;
+function failureText(entry) {
+  if (!entry || typeof entry !== "object") return "";
+  for (const key of ["message", "error", "reason", "type"]) {
+    if (typeof entry[key] === "string" && entry[key].trim()) return entry[key].trim().slice(0, 200);
   }
-  function rank(url) {
-    if (/\/0_[0-3]\.(?:jpe?g|png|webp)(?:$|\?)/i.test(String(url))) return 1000;
-    const size = /_(\d+)_N\./i.exec(String(url));
-    return size ? Number(size[1]) : 1;
+  try {
+    return JSON.stringify(entry).slice(0, 200);
+  } catch {
+    return "";
   }
-  function markComplete(key) {
-    const job = book.jobs[key];
-    if (!job) return;
-    const ready = ["0", "1", "2", "3"].every((slot) => job.urls[slot]);
-    if (ready && job.inProgress !== true && !job.firstCompleteAt) job.firstCompleteAt = now;
-  }
-  function putUrl(url) {
-    const source = String(url || "");
-    if (/grid|thumbnail|blur/i.test(source)) return;
-    urlRe.lastIndex = 0;
-    const match = urlRe.exec(source);
-    if (!match) return;
-    const key = ensure(match[1]);
-    if (!key) return;
-    const current = book.jobs[key].urls[match[2]];
-    if (!current || rank(source) > rank(current)) book.jobs[key].urls[match[2]] = source;
-    markComplete(key);
-  }
-  function absorbText(raw) {
-    const source = String(raw || "");
-    urlRe.lastIndex = 0;
-    const urls = source.match(urlRe) || [];
-    for (const url of urls) putUrl(url);
-    const jobs = source.match(/\/jobs\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) || [];
-    for (const found of jobs) {
-      const id = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i.exec(found);
-      if (id) ensure(id[1]);
-    }
-  }
-  function walk(node) {
-    if (!node || typeof node !== "object") return;
-    if (Array.isArray(node)) {
-      for (const item of node) walk(item);
-      return;
-    }
-    if (Array.isArray(node.cards)) {
-      for (const card of node.cards) {
-        const key = ensure(card && card.id);
-        if (!key) continue;
-        book.jobs[key].inProgress = Boolean(card.inProgress);
-        if (card.inProgress) book.jobs[key].firstCompleteAt = 0;
-        else markComplete(key);
-      }
-    }
-    const id = String(node.id || node.job_id || node.jobId || "");
-    const jobFields = ["prompt", "full_command", "current_status", "status", "event_type", "enqueue_time", "image_paths"];
-    if (idRe.test(id) && jobFields.some((name) => node[name] != null)) {
-      const key = ensure(id);
-      const state = node.current_status || (typeof node.status === "string" ? node.status : "") || node.event_type;
-      if (state && key) book.jobs[key].state = String(state).toLowerCase();
-      const prompt = node.full_command || node.prompt;
-      if (prompt && key) book.jobs[key].prompt = String(prompt);
-    }
-    for (const value of Object.values(node)) {
-      if (typeof value === "string") absorbText(value);
-      else if (value && typeof value === "object") walk(value);
-    }
-  }
-  if (typeof text === "string") {
-    absorbText(text);
-    try {
-      const parsed = JSON.parse(text);
-      if (parsed && typeof parsed === "object") walk(parsed);
-    } catch (error) {
-      // Fragments still contribute the CDN URLs collected above.
-    }
-    return book;
-  }
-  walk(text);
-  return book;
 }
 
-function claimNewJob(options) {
-  const known = new Set([...(options.known || []), ...(options.claimed || [])].map((id) => String(id).toLowerCase()));
-  const book = options.book || { ids: [], jobs: {} };
-  const fresh = (book.ids || []).map((id) => String(id).toLowerCase()).filter((id) => id && !known.has(id));
-  const needle = String(options.prompt || "").trim().toLowerCase().slice(0, 80);
-  if (needle.length >= 12) {
-    const matched = fresh.find((id) => {
-      const prompt = String(book.jobs && book.jobs[id] && book.jobs[id].prompt ? book.jobs[id].prompt : "").toLowerCase();
-      if (!prompt) return false;
-      return prompt.includes(needle.slice(0, 40)) || needle.includes(prompt.slice(0, 40));
-    });
-    if (matched) return matched;
+/** The job id comes from the submit response. Nothing on the page is guessed. */
+function readSubmitResult(status, body) {
+  if (status === 401 || status === 403) return { error: "session" };
+  if (!(status >= 200 && status < 300)) return { error: "failed", detail: `submit ${status}` };
+  const success = body && Array.isArray(body.success) ? body.success[0] : null;
+  if (success && isJobId(success.job_id)) {
+    return { jobId: String(success.job_id).toLowerCase(), queued: success.is_queued === true };
   }
-  return fresh[0] || "";
+  const failure = body && Array.isArray(body.failure) ? body.failure[0] : null;
+  if (failure) return { error: "failed", detail: failureText(failure) || "rejected" };
+  return { error: "failed", detail: "no job id" };
 }
 
-function newJobIds(before, seen) {
-  const known = new Set((before || []).map((id) => String(id).toLowerCase()));
-  const fresh = [];
-  for (const id of seen || []) {
-    const key = String(id).toLowerCase();
-    if (!known.has(key) && !fresh.includes(key)) fresh.push(key);
-  }
-  return fresh;
+/** done, failed or running for one /api/job-status record. */
+function jobState(record) {
+  const status = String(record && record.current_status ? record.current_status : "").toLowerCase();
+  if (status === "completed") return "done";
+  if (/fail|error|cancel|moderat|ban|reject|block|abort/.test(status)) return "failed";
+  return "running";
 }
 
-function fullImageUrls(jobId) {
-  return [0, 1, 2, 3].map((index) => `https://cdn.midjourney.com/${jobId}/0_${index}.jpeg`);
+function readJobStatus(jobId, status, body) {
+  if (status === 401 || status === 403) return { error: "session" };
+  if (!(status >= 200 && status < 300)) return { error: "failed", detail: `status ${status}` };
+  const list = Array.isArray(body) ? body : [];
+  const key = String(jobId || "").toLowerCase();
+  const record = list.find((item) => item && String(item.id || "").toLowerCase() === key);
+  if (!record) return { state: "missing" };
+  return { state: jobState(record), status: String(record.current_status || "") };
 }
 
-function imageCandidates(jobId, hinted) {
-  const groups = [[], [], [], []];
-  function push(index, url) {
-    if (index < 0 || index > 3 || !url || groups[index].includes(url)) return;
-    groups[index].push(url);
-  }
-  for (let index = 0; index < 4; index += 1) {
-    push(index, `https://cdn.midjourney.com/${jobId}/0_${index}.jpeg`);
-    push(index, `https://cdn.midjourney.com/${jobId}/0_${index}.png`);
-    push(index, `https://cdn.midjourney.com/${jobId}/0_${index}.webp`);
-    push(index, `https://cdn.midjourney.com/${jobId}/0_${index}_2048_N.webp`);
-    push(index, `https://cdn.midjourney.com/${jobId}/0_${index}_2048_N.jpeg`);
-    push(index, `https://cdn.midjourney.com/${jobId}/0_${index}_1024_N.webp`);
-  }
-  for (const url of hinted || []) {
-    const match = /\/0_([0-3])(?:_(\d+)_N)?\./i.exec(String(url));
-    if (!match || !isFullImageUrl(url)) continue;
-    const index = Number(match[1]);
-    if (match[2] === "384" || match[2] === "640") {
-      push(index, String(url).replace(/_384_N/gi, "_2048_N").replace(/_640_N/gi, "_2048_N"));
-      push(index, String(url).replace(/_384_N/gi, "_1024_N").replace(/_640_N/gi, "_1024_N"));
-    }
-    push(index, String(url));
-  }
-  return groups;
+function fullImageCandidates(jobId) {
+  return [0, 1, 2, 3].map((index) =>
+    FULL_IMAGE_EXTENSIONS.map((ext) => `https://cdn.midjourney.com/${jobId}/0_${index}.${ext}`),
+  );
 }
 
-function isJobFailed(job) {
-  return /fail|cancel|error|banned|moderat/.test(String(job && job.state ? job.state : ""));
-}
-
-function isJobDone(job, now = Date.now()) {
-  if (!job || isJobFailed(job)) return false;
-  const urls = job.urls || {};
-  if (!["0", "1", "2", "3"].every((index) => Boolean(urls[index]))) return false;
-  const state = String(job.state || "");
-  if (/complete|success|^done$/.test(state) && !/incomplete/.test(state)) return true;
-  if (job.probed === true) return true;
-  if (job.inProgress === true) return false;
-  return Boolean(job.firstCompleteAt) && now - job.firstCompleteAt >= STABLE_MS;
+/** First submit-jobs answer captured after the typed fallback. */
+function capturedJobId(seen) {
+  for (const entry of seen || []) {
+    const result = readSubmitResult(entry && entry.status, entry && entry.body);
+    if (result.jobId) return result;
+    if (result.error) return result;
+  }
+  return null;
 }
 
 function createSubmitLock(gapMs = SUBMIT_GAP_MS) {
@@ -255,43 +165,33 @@ const PAGE_PROBE = `(() => {
     /^(sign in|log in|login|accedi|entra)$/i.test(textOf(node)),
   );
   const prompt = Boolean(
-    document.querySelector("textarea, [contenteditable='true'], input[placeholder*='imagine' i], [data-testid*='prompt' i]"),
+    document.querySelector("#desktop_input_bar, textarea, [contenteditable='true'], input[placeholder*='imagine' i], [data-testid*='prompt' i]"),
   );
   const avatar = Boolean(
     document.querySelector(
       "[class*='avatar' i], img[alt*='avatar' i], img[alt*='profile' i], [aria-label*='profile' i], [aria-label*='account' i], [data-testid*='avatar' i]",
     ),
   );
-  let userId = "";
-  for (const node of document.querySelectorAll("script")) {
-    const text = node.textContent || "";
-    if (!text.includes("initialAuthUser")) continue;
-    try {
-      const data = JSON.parse(text);
-      if (data && data.initialAuthUser && data.initialAuthUser.id) userId = String(data.initialAuthUser.id);
-    } catch (error) {}
-  }
-  return { url: location.href, title: document.title, prompt, avatar, userId, signIn };
+  return { url: location.href, title: document.title, prompt, avatar, userId: "", signIn };
 })()`;
 
 module.exports = {
   AUTH_COOKIE,
   CHROME_UA,
+  FULL_IMAGE_EXTENSIONS,
+  JOB_STATUS_SOURCE,
   LOGIN_BANNER,
   PAGE_PROBE,
   SUBMIT_GAP_MS,
+  capturedJobId,
   classifySession,
-  createJobBook,
   createSubmitLock,
-  STABLE_MS,
-  claimNewJob,
-  fullImageUrls,
-  imageCandidates,
-  ingest,
+  fullImageCandidates,
   isAuthCookie,
-  isFullImageUrl,
-  isJobDone,
-  isJobFailed,
+  isJobId,
+  jobState,
   looksLikeGate,
-  newJobIds,
+  readJobStatus,
+  readSubmitResult,
+  submitBody,
 };
