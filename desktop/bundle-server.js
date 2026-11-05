@@ -8,6 +8,9 @@ const root = path.resolve(desktop, "..");
 const bundle = path.join(desktop, "server-bundle", "app");
 const nodeRuntime = path.join(desktop, "node-runtime");
 const nodeVersion = process.version; // win node.exe must match the ABI we develop with
+// npm and npx are .cmd shims on Windows, which only start through a shell.
+const viaShell = process.platform === "win32";
+const python = process.env.LOTTO_PYTHON || "python3";
 
 function buildEnv() {
   const env = { ...process.env };
@@ -41,8 +44,9 @@ function findNodeModules(dir, hits = [], depth = 0) {
 
 function installPacked(spec, destination) {
   const tmp = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lotto-pack-"));
-  const output = execFileSync("npm", ["pack", spec, "--pack-destination", tmp], {
+  const output = execFileSync("npm", ["pack", spec, "--pack-destination", viaShell ? `"${tmp}"` : tmp], {
     encoding: "utf8",
+    shell: viaShell,
   }).trim();
   const tarball = path.join(tmp, output.split("\n").pop());
   const extract = path.join(tmp, "extract");
@@ -129,7 +133,7 @@ const build = spawnSync("npx", ["next", "build"], {
   cwd: root,
   stdio: "inherit",
   env: buildEnv(),
-  shell: false,
+  shell: viaShell,
 });
 if (build.status !== 0) process.exit(build.status ?? 1);
 
@@ -172,7 +176,7 @@ function stageUpscaler() {
     }
     fs.copyFileSync(from, path.join(dest, name));
   }
-  execFileSync("python3", [
+  execFileSync(python, [
     "-c",
     "import sys, zipfile\n" +
       "z=zipfile.ZipFile(sys.argv[1])\n" +
