@@ -56,7 +56,11 @@ import { CUSTOM_THEME, stockBrief, themeChoices } from "@/lib/themes";
 import { cn } from "@/lib/utils";
 import type { CullingMode, JobSummary, JobView } from "@/lib/types";
 
-const models = imageCatalog.flatMap((provider) => provider.models);
+const catalogModels = imageCatalog.flatMap((provider) => provider.models);
+const models = [
+  ...catalogModels.filter((item) => isMidjourneyModel(item.id)),
+  ...catalogModels.filter((item) => !isMidjourneyModel(item.id)),
+];
 const themes = themeChoices();
 const KEEP_PRESETS = [5, 10, 25, 50, 100, 250, 500] as const;
 const SIDEBAR_KEY = "genesis.sidebar";
@@ -163,7 +167,7 @@ export function Studio({ jobId }: { jobId?: string }) {
   const [copySpace, setCopySpace] = useState<CopySpace>("auto");
   const [targetCount, setTargetCount] = useState(25);
   const [customKeep, setCustomKeep] = useState(false);
-  const [modelId, setModelId] = useState(resolveModelId(models[0]?.id));
+  const [modelId, setModelId] = useState(resolveModelId(null));
   const [lanes, setLanes] = useState<number>(2);
   const [mjVersion, setMjVersion] = useState(MJ_DEFAULT_VERSION);
   const [mjStylize, setMjStylize] = useState<MidjourneyStylize>(DEFAULT_MIDJOURNEY_SETTINGS.stylize);
@@ -206,8 +210,7 @@ export function Studio({ jobId }: { jobId?: string }) {
       .catch(() => setJobs([]));
   }, []);
 
-  useEffect(() => {
-    const memory = readSidebar();
+  function restore(memory: SidebarMemory) {
     const legacyModel = window.localStorage.getItem("genesis.modelId");
     if (typeof memory.themeId === "string" && memory.themeId) setThemeIt(memory.themeId);
     if (typeof memory.customPrompt === "string") setCustomPrompt(memory.customPrompt);
@@ -251,8 +254,6 @@ export function Studio({ jobId }: { jobId?: string }) {
     }
     if (typeof memory.compoundKeywords === "boolean") setCompoundKeywords(memory.compoundKeywords);
     if (typeof memory.upscaleEnabled === "boolean") setUpscaleEnabled(memory.upscaleEnabled);
-    loadStatus();
-    const statusTimer = window.setInterval(loadStatus, 4000);
     void fetch("/api/settings", { cache: "no-store" })
       .then((response) => response.json())
       .then((payload: { outputFolder?: string | null; compoundKeywords?: boolean; upscaleEnabled?: boolean; cullingMode?: CullingMode }) => {
@@ -295,8 +296,24 @@ export function Studio({ jobId }: { jobId?: string }) {
         if (typeof memory.outputDir === "string") setFolder(memory.outputDir);
       })
       .finally(() => setHydrated(true));
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    loadStatus();
+    const statusTimer = window.setInterval(loadStatus, 4000);
     loadJobs();
-    return () => window.clearInterval(statusTimer);
+    void fetch("/api/studio-memory", { cache: "no-store" })
+      .then((response) => response.json())
+      .then((payload: { memory?: SidebarMemory | null }) => (payload.memory && typeof payload.memory === "object" ? payload.memory : null))
+      .catch(() => null)
+      .then((saved) => {
+        if (!cancelled) restore(saved ? { ...readSidebar(), ...saved } : readSidebar());
+      });
+    return () => {
+      cancelled = true;
+      window.clearInterval(statusTimer);
+    };
   }, [loadJobs]);
 
   useEffect(() => {
@@ -339,6 +356,14 @@ export function Studio({ jobId }: { jobId?: string }) {
     };
     window.localStorage.setItem(SIDEBAR_KEY, JSON.stringify(memory));
     window.localStorage.setItem("genesis.modelId", modelId);
+    const timer = window.setTimeout(() => {
+      void fetch("/api/studio-memory", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(memory),
+      }).catch(() => undefined);
+    }, 300);
+    return () => window.clearTimeout(timer);
   }, [
     hydrated,
     themeIt,
@@ -371,7 +396,7 @@ export function Studio({ jobId }: { jobId?: string }) {
   ]);
 
   const chosenRatio = ratioCustom ? customRatio.trim() : ratio;
-  const model = getModel(modelId) ?? models[0];
+  const model = getModel(modelId) ?? getModel(resolveModelId(null));
   const midjourneySelected = isMidjourneyModel(model?.id);
   const midjourneyConnected = Boolean(status?.midjourneyConnected);
   const midjourneyReady = Boolean(status?.midjourneyReady);
@@ -740,23 +765,6 @@ export function Studio({ jobId }: { jobId?: string }) {
         </Section>
 
         <Section title="2. Engine & Format">
-          <div className="flex items-center justify-between gap-2">
-            {midjourneyConnected ? (
-              <span id="midjourney-account" className="text-sm font-medium text-[#d5ead4]">
-                Collegato
-              </span>
-            ) : (
-              <button
-                id="accedi-midjourney"
-                type="button"
-                className="text-sm font-medium text-[#d5ead4] underline underline-offset-4"
-                onClick={() => void openMidjourneyLogin()}
-              >
-                Accedi a Midjourney
-              </button>
-            )}
-            <span className="text-xs text-neutral-300">{midjourneyConnected ? "Collegato" : "Da collegare"}</span>
-          </div>
           <div className="flex flex-col gap-1">
             <Label id="model-label">Model</Label>
             <div
