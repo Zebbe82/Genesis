@@ -1,22 +1,32 @@
 const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
-const { installMidjourney, midjourneyEnv } = require("./midjourney");
-const { spawn } = require("node:child_process");
+const { installMidjourney, midjourneyEnv, shutdownMidjourney } = require("./midjourney");
+const { spawn, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
 
 const repoRoot = path.resolve(__dirname, "..");
+/** The page origin keeps the same port across launches, so the studio's localStorage survives a restart. */
+const PREFERRED_PORT = 43173;
 
-function freePort() {
+function listenOn(port) {
   return new Promise((resolve, reject) => {
     const probe = net.createServer();
     probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", () => {
+    probe.listen(port, "127.0.0.1", () => {
       const address = probe.address();
-      const port = address && typeof address === "object" ? address.port : 0;
-      probe.close(() => resolve(port));
+      const bound = address && typeof address === "object" ? address.port : 0;
+      probe.close(() => resolve(bound));
     });
   });
+}
+
+async function freePort() {
+  try {
+    return await listenOn(PREFERRED_PORT);
+  } catch {
+    return listenOn(0);
+  }
 }
 
 function scrub(chunk) {
@@ -112,6 +122,33 @@ function failureHtml(message) {
 }
 
 let serverProcess = null;
+let mainWindow = null;
+let quitting = false;
+
+function killServerTree() {
+  const child = serverProcess;
+  serverProcess = null;
+  if (!child || child.exitCode != null || child.pid == null) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    return;
+  }
+  try {
+    child.kill("SIGTERM");
+  } catch {
+    // Already gone.
+  }
+}
+
+function shutdown() {
+  if (quitting) return;
+  quitting = true;
+  shutdownMidjourney();
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.destroy();
+  }
+  killServerTree();
+}
 
 async function createWindow() {
   const win = new BrowserWindow({
@@ -128,6 +165,11 @@ async function createWindow() {
       contextIsolation: true,
       sandbox: true,
     },
+  });
+  mainWindow = win;
+  win.on("closed", () => {
+    if (mainWindow === win) mainWindow = null;
+    if (process.platform !== "darwin") app.quit();
   });
 
   let port;
@@ -185,10 +227,17 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
+  app.on("second-instance", () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
+
   app.whenReady().then(() => {
     void installMidjourney(ipcMain).then(() => createWindow());
     app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) void createWindow();
+      if (!mainWindow || mainWindow.isDestroyed()) void createWindow();
     });
   });
 
@@ -196,7 +245,7 @@ if (!gotLock) {
     if (process.platform !== "darwin") app.quit();
   });
 
-  app.on("before-quit", () => {
-    if (serverProcess && !serverProcess.killed) serverProcess.kill();
-  });
+  app.on("before-quit", shutdown);
+  app.on("will-quit", shutdown);
+  process.on("exit", killServerTree);
 }
