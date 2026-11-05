@@ -27,6 +27,7 @@
       "main.js",
       "preload.js",
       "midjourney.js",
+      "midjourney-logic.js",
       "package.json"
     ],
     "extraResources": [

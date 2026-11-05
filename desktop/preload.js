@@ -10,4 +10,7 @@ contextBridge.exposeInMainWorld("genesis", {
   connectMidjourney() {
     return ipcRenderer.invoke("connect-midjourney");
   },
+  showMidjourney() {
+    return ipcRenderer.invoke("show-midjourney");
+  },
 });

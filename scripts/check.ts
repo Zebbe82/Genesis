@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import { exiftool } from "exiftool-vendored";
 import { parseOrderLocally, constraintSentences } from "../src/lib/brief";
 import { conceptFromKey, conceptOf, conceptsConflict } from "../src/lib/concepts";
@@ -1051,12 +1052,81 @@ assert.equal(DEFAULT_MIDJOURNEY_SETTINGS.raw, true);
 assert.equal(DEFAULT_MIDJOURNEY_SETTINGS.hd, false);
 assert.equal(DEFAULT_MIDJOURNEY_SETTINGS.speed, "fast");
 const stockPrompt = accompanyMidjourneyPrompt("A red cup on a table.", DEFAULT_MIDJOURNEY_SETTINGS, "3:2");
-assert.match(stockPrompt, /^A red cup on a table\. --v 8\.2 --ar 3:2 --stylize 50 --weird 0 --chaos 5 --raw --sd --fast$/);
+assert.equal(stockPrompt, "A red cup on a table. --ar 3:2 --v 8.2 --style raw --s 50 --c 5 --fast");
 assert.equal(stockPrompt.includes("--video"), false);
 assert.equal(stockPrompt.includes("--bs"), false);
+assert.equal(stockPrompt.includes("--weird"), false);
 const changed = accompanyMidjourneyPrompt("A red cup.", normalizeMidjourneySettings({ version: "7", stylize: "high", weird: 20, variety: 0, raw: false, hd: true, speed: "relax", maxKeep: 4 }), "16:9");
-assert.match(changed, /--v 7 --ar 16:9 --stylize 250 --weird 20 --chaos 0 --hd --relax/);
-assert.equal(changed.includes("--raw"), false);
+assert.equal(changed, "A red cup. --ar 16:9 --v 7 --s 250 --w 20 --relax --q 2");
+assert.equal(changed.includes("--style raw"), false);
+assert.equal(changed.includes("--c "), false);
+const legacyHd = accompanyMidjourneyPrompt("A cup.", normalizeMidjourneySettings({ version: "5.2", hd: true, raw: false, variety: 0, weird: 0 }), "1:1");
+assert.equal(legacyHd.includes("--hd"), true);
+assert.equal(legacyHd.includes("--q 2"), false);
+
+const mjLogic = createRequire(import.meta.url)("../desktop/midjourney-logic.js") as {
+  CHROME_UA: string;
+  LOGIN_BANNER: string;
+  SUBMIT_GAP_MS: number;
+  PAGE_PROBE: string;
+  classifySession: (input: { cookies?: Array<string | { name: string }>; page?: { url?: string; title?: string; prompt?: boolean; avatar?: boolean; userId?: string; signIn?: boolean } | null }) => { connected: boolean; ready: boolean };
+  createJobBook: () => { ids: string[]; jobs: Record<string, { urls: Record<string, string>; state: string }> };
+  createSubmitLock: (gapMs?: number) => { run: <T>(task: () => Promise<T>) => Promise<T> };
+  ingest: (book: { ids: string[]; jobs: Record<string, { urls: Record<string, string>; state: string }> }, text: string) => { ids: string[] };
+  newJobIds: (before: readonly string[], seen: readonly string[]) => string[];
+  fullImageUrls: (jobId: string) => string[];
+  isFullImageUrl: (url: string) => boolean;
+  isJobDone: (job: { urls?: Record<string, string>; state?: string } | null) => boolean;
+  looksLikeGate: (url: string, title: string) => boolean;
+};
+assert.equal(mjLogic.CHROME_UA.includes("Electron"), false);
+assert.equal(mjLogic.CHROME_UA.includes("Chrome/"), true);
+assert.equal(mjLogic.SUBMIT_GAP_MS, 1500);
+assert.match(mjLogic.LOGIN_BANNER, /Fai il login su Midjourney/);
+assert.match(mjLogic.LOGIN_BANNER, /si chiuderà da sola/);
+assert.match(mjLogic.PAGE_PROBE, /textarea/);
+assert.match(mjLogic.PAGE_PROBE, /contenteditable/);
+assert.match(mjLogic.PAGE_PROBE, /avatar/i);
+assert.equal(mjLogic.looksLikeGate("https://www.midjourney.com/imagine", "Midjourney"), false);
+assert.equal(mjLogic.looksLikeGate("https://www.midjourney.com/login", "Login"), true);
+assert.equal(mjLogic.looksLikeGate("https://www.midjourney.com/imagine", "Just a moment..."), true);
+assert.deepEqual(mjLogic.classifySession({ cookies: [] }), { connected: false, ready: false, gate: false, hasCookies: false });
+assert.equal(mjLogic.classifySession({ cookies: ["cf_clearance"] }).connected, false);
+assert.equal(mjLogic.classifySession({ cookies: ["cf_clearance"] }).ready, true);
+assert.equal(mjLogic.classifySession({ cookies: ["__session"] }).connected, true);
+assert.equal(
+  mjLogic.classifySession({
+    cookies: [],
+    page: { url: "https://www.midjourney.com/imagine", title: "Imagine", prompt: true, signIn: false },
+  }).connected,
+  true,
+);
+assert.equal(
+  mjLogic.classifySession({
+    cookies: [],
+    page: { url: "https://www.midjourney.com/imagine", title: "Imagine", prompt: true, signIn: true },
+  }).connected,
+  false,
+);
+assert.equal(mjLogic.isFullImageUrl("https://cdn.midjourney.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/0_0.jpeg"), true);
+assert.equal(mjLogic.isFullImageUrl("https://cdn.midjourney.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/grid.png"), false);
+assert.equal(mjLogic.isFullImageUrl("https://cdn.midjourney.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/0_0_640_N.webp"), false);
+const oldId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+const newId = "11111111-2222-3333-4444-555555555555";
+const book = mjLogic.createJobBook();
+mjLogic.ingest(book, JSON.stringify({ job_id: oldId, current_status: "completed", image: `https://cdn.midjourney.com/${oldId}/0_0.jpeg` }));
+const before = book.ids.slice();
+mjLogic.ingest(
+  book,
+  JSON.stringify({
+    id: newId,
+    status: "completed",
+    files: [0, 1, 2, 3].map((index) => `https://cdn.midjourney.com/${newId}/0_${index}.jpeg`),
+  }),
+);
+assert.deepEqual(mjLogic.newJobIds(before, book.ids), [newId]);
+assert.equal(mjLogic.isJobDone(book.jobs[newId]), true);
+assert.deepEqual(mjLogic.fullImageUrls(newId), [0, 1, 2, 3].map((index) => `https://cdn.midjourney.com/${newId}/0_${index}.jpeg`));
 assert.equal(normalizeMidjourneySettings({ version: "8.2 --video" }).version, "8.2");
 assert.deepEqual(
   selectSeriesKeeps(
@@ -1130,10 +1200,10 @@ assert.deepEqual(
   ],
 );
 assert.deepEqual(imageUrlsFromJobStatus({ preview: "https://cdn.midjourney.com/job123456/grid.png" }, "job123456"), [
-  "https://cdn.midjourney.com/job123456/0_0.png",
-  "https://cdn.midjourney.com/job123456/0_1.png",
-  "https://cdn.midjourney.com/job123456/0_2.png",
-  "https://cdn.midjourney.com/job123456/0_3.png",
+  "https://cdn.midjourney.com/job123456/0_0.jpeg",
+  "https://cdn.midjourney.com/job123456/0_1.jpeg",
+  "https://cdn.midjourney.com/job123456/0_2.jpeg",
+  "https://cdn.midjourney.com/job123456/0_3.jpeg",
 ]);
 assert.equal(readRankScore(101), 100);
 assert.equal(readRankScore(-3), 0);
@@ -1262,6 +1332,26 @@ assert.equal(agencyZipPath("jobs/a/img-agency.jpg"), "jobs/a/img-agency.jpg");
 assert.throws(() => agencyZipPath(null), new RegExp(DOWNLOAD_NEEDS_UPSCALE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
 
 async function main() {
+  {
+    const lock = mjLogic.createSubmitLock(40);
+    const starts: number[] = [];
+    let outside = 0;
+    let outsidePeak = 0;
+    await Promise.all(
+      [0, 1, 2].map(async () => {
+        await lock.run(async () => {
+          starts.push(Date.now());
+        });
+        outside += 1;
+        outsidePeak = Math.max(outsidePeak, outside);
+        await new Promise((resolve) => setTimeout(resolve, 90));
+        outside -= 1;
+      }),
+    );
+    assert.ok(starts[1] - starts[0] >= 35);
+    assert.ok(starts[2] - starts[1] >= 35);
+    assert.ok(outsidePeak >= 2);
+  }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lotto-secrets-"));
   process.env.LOTTO_DATA_DIR = dir;
   process.env.LOTTO_SECRETS_PATH = path.join(dir, "secrets.json");

@@ -1,7 +1,7 @@
 import { MIDJOURNEY_MODEL } from "../models";
 import {
   midjourneyBridgeConfigured,
-  midjourneyCachedConnected,
+  midjourneyCachedReady,
   requestMidjourneyImages,
 } from "../midjourney";
 import { imageCatalog } from "./catalog";
@@ -18,7 +18,7 @@ export const midjourneyImageProvider: ImageProvider = {
   id: entry.id,
   label: entry.label,
   models: entry.models.length > 0 ? entry.models : [MIDJOURNEY_MODEL],
-  configured: () => midjourneyBridgeConfigured() && midjourneyCachedConnected(),
+  configured: () => midjourneyBridgeConfigured() && midjourneyCachedReady(),
   async generate() {
     throw new Error("Midjourney returns four images per job.");
   },

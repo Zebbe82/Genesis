@@ -47,7 +47,7 @@ import {
   type MidjourneySpeed,
   type MidjourneyStylize,
 } from "@/lib/midjourney";
-import { CULL_USD_PER_CHECK, DEFAULT_MODEL_ID, MAX_TARGET, MIDJOURNEY_MODEL_ID, estimateCost, formatUsd, getModel, modelMenuLabel, previewRatio, resolveModelId } from "@/lib/models";
+import { CULL_USD_PER_CHECK, MAX_TARGET, estimateCost, formatUsd, getModel, modelMenuLabel, previewRatio, resolveModelId } from "@/lib/models";
 import { imageCatalog } from "@/lib/providers/catalog";
 import { batchProgress, imageStep } from "@/lib/pipeline";
 import { MAX_LONG_SIDE, MIN_LONG_SIDE, isRatio } from "@/lib/ratios";
@@ -73,6 +73,8 @@ type Status = {
   photokeyworderCredits: number | null;
   photokeyworderNote: string | null;
   midjourney?: boolean;
+  midjourneyConnected?: boolean;
+  midjourneyReady?: boolean;
 };
 
 function styleName(style: string): string {
@@ -368,18 +370,11 @@ export function Studio({ jobId }: { jobId?: string }) {
     mjMaxKeep,
   ]);
 
-  useEffect(() => {
-    if (!hydrated || !status) return;
-    if (isMidjourneyModel(modelId) && !status.midjourney) {
-      setModelId(DEFAULT_MODEL_ID);
-      if (!(LANE_CHOICES as readonly number[]).includes(lanes)) setLanes(2);
-    }
-  }, [hydrated, status, modelId, lanes]);
-
   const chosenRatio = ratioCustom ? customRatio.trim() : ratio;
   const model = getModel(modelId) ?? models[0];
   const midjourneySelected = isMidjourneyModel(model?.id);
-  const midjourneyConnected = Boolean(status?.midjourney);
+  const midjourneyConnected = Boolean(status?.midjourneyConnected);
+  const midjourneyReady = Boolean(status?.midjourneyReady);
   const subject = themeIt === CUSTOM_THEME ? customPrompt.trim() : themeIt;
   const ratioOk = isRatio(chosenRatio);
   const ratioPreview = useMemo(() => {
@@ -586,12 +581,12 @@ export function Studio({ jobId }: { jobId?: string }) {
     ratioOk &&
     keysReady &&
     !creditsShort &&
-    !(midjourneySelected && !midjourneyConnected);
+    !(midjourneySelected && !midjourneyReady);
 
   async function openMidjourneyLogin() {
     const bridge = genesisBridge();
     if (!bridge?.connectMidjourney) {
-      setError("Open the Genesis app on this computer, then use Collega Midjourney.");
+      setError("Open the Genesis app on this computer, then use Accedi a Midjourney.");
       return;
     }
     setError(null);
@@ -599,11 +594,17 @@ export function Studio({ jobId }: { jobId?: string }) {
     loadStatus();
   }
 
-  function chooseModel(nextId: string) {
-    if (isMidjourneyModel(nextId) && !midjourneyConnected) {
-      void openMidjourneyLogin();
+  async function showMidjourneyWindow() {
+    const bridge = genesisBridge();
+    if (!bridge?.showMidjourney) {
+      setError("Open the Genesis app on this computer to show the Midjourney window.");
       return;
     }
+    setError(null);
+    await bridge.showMidjourney();
+  }
+
+  function chooseModel(nextId: string) {
     const entering = isMidjourneyModel(nextId);
     const leaving = isMidjourneyModel(modelId);
     setModelId(nextId);
@@ -740,14 +741,20 @@ export function Studio({ jobId }: { jobId?: string }) {
 
         <Section title="2. Engine & Format">
           <div className="flex items-center justify-between gap-2">
-            <button
-              id="collega-midjourney"
-              type="button"
-              className="text-sm font-medium text-[#d5ead4] underline underline-offset-4"
-              onClick={() => void openMidjourneyLogin()}
-            >
-              Collega Midjourney
-            </button>
+            {midjourneyConnected ? (
+              <span id="midjourney-account" className="text-sm font-medium text-[#d5ead4]">
+                Collegato
+              </span>
+            ) : (
+              <button
+                id="accedi-midjourney"
+                type="button"
+                className="text-sm font-medium text-[#d5ead4] underline underline-offset-4"
+                onClick={() => void openMidjourneyLogin()}
+              >
+                Accedi a Midjourney
+              </button>
+            )}
             <span className="text-xs text-neutral-300">{midjourneyConnected ? "Collegato" : "Da collegare"}</span>
           </div>
           <div className="flex flex-col gap-1">
@@ -859,7 +866,35 @@ export function Studio({ jobId }: { jobId?: string }) {
           ) : null}
           {midjourneySelected ? (
             <div className="flex flex-col gap-2">
-              <p className="text-xs text-neutral-400">These settings are sent with the prompt. They do not rewrite it.</p>
+              <div id="mj-session" className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#262626] px-3 py-3">
+                <p className="text-sm text-neutral-100">
+                  {midjourneyConnected ? "Collegato" : "Da collegare"}
+                  {midjourneyReady && !midjourneyConnected ? " · sessione salvata" : ""}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {midjourneyConnected ? null : (
+                    <button
+                      id="accedi-midjourney-panel"
+                      type="button"
+                      className="text-sm font-medium text-[#d5ead4] underline underline-offset-4"
+                      onClick={() => void openMidjourneyLogin()}
+                    >
+                      Accedi a Midjourney
+                    </button>
+                  )}
+                  <button
+                    id="mostra-midjourney"
+                    type="button"
+                    className="text-sm font-medium text-neutral-200 underline underline-offset-4"
+                    onClick={() => void showMidjourneyWindow()}
+                  >
+                    Mostra finestra Midjourney
+                  </button>
+                </div>
+              </div>
+              <p className="text-xs text-neutral-400">
+                Genesis writes the prompts and sends them to Midjourney. You do not type them in the browser. These settings are appended as Midjourney flags.
+              </p>
               <div className="grid grid-cols-2 gap-2">
                 <Field label="Version" htmlFor="mj-version">
                   <input

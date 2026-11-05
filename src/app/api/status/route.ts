@@ -1,4 +1,4 @@
-import { refreshMidjourneyConnection } from "@/lib/midjourney";
+import { refreshMidjourneyLink } from "@/lib/midjourney";
 import { knownPhotoKeyworderCredits } from "@/lib/photokeyworder";
 import { imageProvider } from "@/lib/providers";
 import { secretStatus } from "@/lib/secrets";
@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   const secrets = secretStatus();
   const provider = imageProvider();
-  const midjourney = await refreshMidjourneyConnection().catch(() => false);
+  const midjourneyLink = await refreshMidjourneyLink().catch(() => ({ connected: false, ready: false }));
   const photokeyworderCredits = secrets.photokeyworder ? knownPhotoKeyworderCredits() : null;
   const photokeyworderNote =
     secrets.photokeyworder && photokeyworderCredits == null
@@ -22,6 +22,8 @@ export async function GET() {
     photokeyworderNote,
     providerId: provider.id,
     providerLabel: provider.label,
-    midjourney,
+    midjourney: midjourneyLink.ready,
+    midjourneyConnected: midjourneyLink.connected,
+    midjourneyReady: midjourneyLink.ready,
   });
 }

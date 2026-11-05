@@ -57,10 +57,10 @@ export const DEFAULT_MIDJOURNEY_SETTINGS: MidjourneySettings = {
 };
 
 export const MJ_NOT_CONNECTED =
-  "Midjourney is not connected. Use Collega Midjourney and sign in on this computer.";
+  "Midjourney is not connected. Use Accedi a Midjourney and sign in on this computer.";
 
 export const MJ_SESSION_EXPIRED =
-  "Midjourney session expired. The batch stopped. Sign in again with Collega Midjourney.";
+  "Midjourney session expired. The batch stopped. Sign in again with Accedi a Midjourney.";
 
 export const SERIES_RANK_REASON = "A higher-scoring image in this series was kept.";
 
@@ -119,19 +119,26 @@ export function readMidjourneySettings(raw: string | null | undefined): Midjourn
   }
 }
 
-/** Parameters follow the planner prompt. They do not rewrite the scene. */
+/** Older Midjourney builds used --hd. Current ones spend Fast hours through --q 2. */
+function midjourneyHdFlag(version: string): string {
+  const major = Number(version.split(".")[0]);
+  if (Number.isFinite(major) && major > 0 && major < 6) return "--hd";
+  return "--q 2";
+}
+
+/**
+ * Parameters follow the planner prompt. They do not rewrite the scene.
+ * Flags are the website's own switches: ratio, version, raw, stylize, weird, variety, speed, HD.
+ */
 export function accompanyMidjourneyPrompt(prompt: string, settings: MidjourneySettings, aspectRatio: string): string {
   const body = prompt.trim();
-  const parts = [
-    `--v ${settings.version}`,
-    `--ar ${aspectRatio.trim()}`,
-    `--stylize ${MJ_STYLIZE[settings.stylize]}`,
-    `--weird ${settings.weird}`,
-    `--chaos ${settings.variety}`,
-  ];
-  if (settings.raw) parts.push("--raw");
-  parts.push(settings.hd ? "--hd" : "--sd");
+  const parts = [`--ar ${aspectRatio.trim()}`, `--v ${settings.version}`];
+  if (settings.raw) parts.push("--style raw");
+  parts.push(`--s ${MJ_STYLIZE[settings.stylize]}`);
+  if (settings.weird > 0) parts.push(`--w ${settings.weird}`);
+  if (settings.variety > 0) parts.push(`--c ${settings.variety}`);
   parts.push(settings.speed === "relax" ? "--relax" : "--fast");
+  if (settings.hd) parts.push(midjourneyHdFlag(settings.version));
   return `${body} ${parts.join(" ")}`.trim();
 }
 
@@ -308,7 +315,7 @@ export function imageUrlsFromJobStatus(status: unknown, jobId: string): string[]
   }
   if (byIndex.size === 4) return [0, 1, 2, 3].map((index) => byIndex.get(index) as string);
   if (/^[A-Za-z0-9_-]{8,}$/.test(jobId)) {
-    return [0, 1, 2, 3].map((index) => `https://cdn.midjourney.com/${jobId}/0_${index}.png`);
+    return [0, 1, 2, 3].map((index) => `https://cdn.midjourney.com/${jobId}/0_${index}.jpeg`);
   }
   return [];
 }
@@ -337,9 +344,10 @@ type BridgePayload = {
   status?: unknown;
   images?: unknown;
   connected?: boolean;
+  ready?: boolean;
 };
 
-let connectionCache: { at: number; connected: boolean } | null = null;
+let connectionCache: { at: number; connected: boolean; ready: boolean } | null = null;
 
 export function midjourneyBridgeConfigured(): boolean {
   return Boolean(process.env.LOTTO_MJ_BRIDGE?.trim() && process.env.LOTTO_MJ_BRIDGE_TOKEN?.trim());
@@ -347,6 +355,11 @@ export function midjourneyBridgeConfigured(): boolean {
 
 export function midjourneyCachedConnected(): boolean {
   return connectionCache?.connected === true;
+}
+
+/** Cookies in the Midjourney profile are enough to try a batch, even before a named session cookie is recognized. */
+export function midjourneyCachedReady(): boolean {
+  return connectionCache?.ready === true;
 }
 
 function bridgeUrl(path: string): string | null {
@@ -373,25 +386,34 @@ async function bridgeFetch(path: string, init?: { method?: string; body?: unknow
   return payload;
 }
 
-export async function refreshMidjourneyConnection(maxAgeMs = 10_000): Promise<boolean> {
+export type MidjourneyLink = { connected: boolean; ready: boolean };
+
+export async function refreshMidjourneyLink(maxAgeMs = 10_000): Promise<MidjourneyLink> {
   if (!midjourneyBridgeConfigured()) {
-    connectionCache = { at: Date.now(), connected: false };
-    return false;
+    connectionCache = { at: Date.now(), connected: false, ready: false };
+    return { connected: false, ready: false };
   }
-  if (connectionCache && Date.now() - connectionCache.at < maxAgeMs) return connectionCache.connected;
+  if (connectionCache && Date.now() - connectionCache.at < maxAgeMs) {
+    return { connected: connectionCache.connected, ready: connectionCache.ready };
+  }
   try {
     const payload = await bridgeFetch("/session");
     const connected = payload.connected === true;
-    connectionCache = { at: Date.now(), connected };
-    return connected;
+    const ready = payload.ready === true || connected;
+    connectionCache = { at: Date.now(), connected, ready };
+    return { connected, ready };
   } catch {
-    connectionCache = { at: Date.now(), connected: false };
-    return false;
+    connectionCache = { at: Date.now(), connected: false, ready: false };
+    return { connected: false, ready: false };
   }
 }
 
+export async function refreshMidjourneyConnection(maxAgeMs = 10_000): Promise<boolean> {
+  return (await refreshMidjourneyLink(maxAgeMs)).ready;
+}
+
 export function markMidjourneyDisconnected(): void {
-  connectionCache = { at: Date.now(), connected: false };
+  connectionCache = { at: Date.now(), connected: false, ready: false };
 }
 
 /** Asks the desktop session window for four image files. Never invents a success. */
@@ -400,7 +422,8 @@ export async function requestMidjourneyImages(input: {
   mode: "fast" | "relaxed";
   signal?: AbortSignal;
 }): Promise<Buffer[]> {
-  if (!midjourneyBridgeConfigured() || !(await refreshMidjourneyConnection(0))) {
+  const link = await refreshMidjourneyLink(0);
+  if (!midjourneyBridgeConfigured() || !link.ready) {
     markMidjourneyDisconnected();
     throw new MidjourneySessionError(MJ_NOT_CONNECTED);
   }
@@ -410,6 +433,14 @@ export async function requestMidjourneyImages(input: {
     body: { prompt: input.prompt, mode: input.mode, timeoutMs },
     signal: input.signal,
   });
+  if (Array.isArray(job.images) && job.images.length === MJ_IMAGES_PER_JOB && !job.error) {
+    const direct = job.images.map((item) => {
+      if (typeof item !== "string" || item.length < 32) return null;
+      const buffer = Buffer.from(item, "base64");
+      return buffer.length > 32 ? buffer : null;
+    });
+    if (direct.every((item) => item)) return direct as Buffer[];
+  }
   if (job.error === "session") {
     markMidjourneyDisconnected();
     throw new MidjourneySessionError(MJ_SESSION_EXPIRED);

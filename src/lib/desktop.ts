@@ -2,6 +2,7 @@ export type GenesisBridge = {
   pickFolder: () => Promise<string | null>;
   openFolder: (folder: string) => Promise<boolean>;
   connectMidjourney?: () => Promise<boolean>;
+  showMidjourney?: () => Promise<boolean>;
 };
 
 export function genesisBridge(): GenesisBridge | null {
