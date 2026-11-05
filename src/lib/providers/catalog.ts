@@ -1,11 +1,11 @@
-import { MODELS } from "../models";
+import { MIDJOURNEY_MODEL, MODELS } from "../models";
 import type { StockModel } from "../models";
 import type { SecretFieldId } from "../secret-fields";
 
 export type ImageCatalogEntry = {
   id: string;
   label: string;
-  secretField: SecretFieldId;
+  secretField?: SecretFieldId;
   models: readonly StockModel[];
 };
 
@@ -16,5 +16,10 @@ export const imageCatalog: readonly ImageCatalogEntry[] = [
     label: "OpenRouter",
     secretField: "openrouter",
     models: MODELS,
+  },
+  {
+    id: "midjourney",
+    label: "Midjourney",
+    models: [MIDJOURNEY_MODEL],
   },
 ];

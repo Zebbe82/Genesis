@@ -9,7 +9,7 @@ Genesis is for PhotoKeyworder users. On launch, if no PhotoKeyworder API key is 
 The desktop layout is a studio: the batch form stays in a left sidebar, and the right side shows a live preview before a batch starts, then a three-step progress header (generate and cull, bulk keywording, then 4x upscale or native export) with the image grid. Uncheck 4x AI Upscale before export to write native-resolution JPEGs with embedded keywords. A custom prompt is optional. When it is blank, Genesis writes varied prompts for the chosen theme. Visual style, lighting, framing, people, and copy space are stored on the job and written into every prompt.
 
 1. PhotoKeyworder token. Keywording is mandatory. A batch will not start without it.
-2. OpenRouter key. It pays for image generation and for culling.
+2. OpenRouter key. It pays for OpenRouter image generation and for culling. Midjourney generation uses the client's own subscription instead, and still needs OpenRouter for the judge.
 
 On first use the user picks one output folder. Genesis remembers that folder, and the keyword style, in `settings.json` next to the database. Finished agency JPEGs are written there after keywording and the local 4x upscale. The small JPEG stays the preview.
 
@@ -28,7 +28,7 @@ Jobs and the SQLite database live in `data/` (`data/lotto.db`), or in `LOTTO_DAT
 
 ## Image providers
 
-Image generation goes through `src/lib/providers`. OpenRouter is the only provider. Adding another one later means a new module in that folder, one entry in `catalog.ts`, and one more field in `src/lib/secret-fields.ts`. Prompts, aspect ratio, culling, and PhotoKeyworder stay as they are. Culling keeps using the OpenRouter key.
+Image generation goes through `src/lib/providers`. OpenRouter uses its API key. Midjourney uses the signed-in desktop window on this computer: there is no Midjourney API key and no proxy. Prompts, aspect ratio, culling, and PhotoKeyworder stay as they are. Culling keeps using the OpenRouter key. Midjourney jobs return four image files, which the same Argon judge ranks. A batch keeps launching jobs, up to the selected 1–5 concurrency, until the kept-image target is filled.
 
 The aspect ratio sent to OpenRouter is the nearest ratio that model accepts, never `auto`. If that is not the ratio the user chose, Genesis center-crops and resizes to the chosen ratio. The long side of the delivered file is chosen in the form, from 1200 to 1500 pixels. Qwen Image 2.1 Turbo, Qwen Image 3, and Seedream 5.0 Lite are asked for 2K, because those endpoints accept 2K and bill it at the listed price. Models with no resolution control are not sent one.
 

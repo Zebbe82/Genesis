@@ -13,6 +13,22 @@ import { CLEAR_KEEP_REASON, displayedReason, shownCullReason } from "../src/lib/
 import { createJob, getImageRow, getJobRow, healParserMisses, insertImage, saveImageAgency, saveImageKeywords, settlePendingVerdict, toJobView, updateJob } from "../src/lib/db";
 import { imageProvider, imageProviders } from "../src/lib/providers";
 import {
+  DEFAULT_MIDJOURNEY_SETTINGS,
+  MJ_DEFAULT_JOBS,
+  MJ_DEFAULT_MAX_KEEP,
+  MJ_DEFAULT_VARIETY,
+  MJ_DEFAULT_VERSION,
+  MJ_IMAGES_PER_JOB,
+  MJ_NOT_CONNECTED,
+  MJ_STYLIZE,
+  accompanyMidjourneyPrompt,
+  driveMidjourneyJobs,
+  imageUrlsFromJobStatus,
+  normalizeMidjourneySettings,
+  requestMidjourneyImages,
+  selectSeriesKeeps,
+} from "../src/lib/midjourney";
+import {
   CULL_MODEL_FALLBACKS,
   CULL_MODEL_PREFERRED,
   CULL_USD_PER_CHECK,
@@ -22,6 +38,7 @@ import {
   cullChainFor,
   cullModelLabel,
   DEFAULT_MODEL_ID,
+  MIDJOURNEY_MODEL_ID,
   MODELS,
   estimateCost,
   formatUsd,
@@ -49,7 +66,7 @@ import {
   photoKeyworderAuthFailure,
   shapeKeywords,
 } from "../src/lib/photokeyworder";
-import { holisticInspectorPrompt, inspectorUserText, interpretReview, juryVerdict, needsPeopleConfirmation, qaEdge, resolveNoPeopleConfirmation, settleReview } from "../src/lib/qa";
+import { holisticInspectorPrompt, inspectorUserText, interpretReview, juryVerdict, needsPeopleConfirmation, qaEdge, readRankScore, resolveNoPeopleConfirmation, settleReview } from "../src/lib/qa";
 import { beginUpscale, currentUpscale, endUpscale } from "../src/lib/upscale-progress";
 import { generationBlocker, keywordBlocker } from "../src/lib/preflight";
 import { redactSecrets } from "../src/lib/redact";
@@ -1021,6 +1038,111 @@ assert.deepEqual([...CULL_MODEL_FALLBACKS], [
 assert.equal(CULL_USD_PER_CHECK, 0.005);
 assert.equal(displayedReason({ verdict: "keep", verdictSource: "generation", reason: "Ready for review." }), "Manual review");
 assert.equal(MODELS.length, 11);
+assert.equal(getModel(MIDJOURNEY_MODEL_ID)?.name, "Midjourney");
+assert.equal(resolveModelId(MIDJOURNEY_MODEL_ID), MIDJOURNEY_MODEL_ID);
+assert.equal(previewRatio(MIDJOURNEY_MODEL_ID, "32:9").crop, false);
+assert.equal(previewRatio(MIDJOURNEY_MODEL_ID, "32:9").generated, "32:9");
+assert.equal(MJ_DEFAULT_VERSION, "8.2");
+assert.equal(MJ_DEFAULT_JOBS, 5);
+assert.equal(MJ_DEFAULT_MAX_KEEP, 2);
+assert.equal(MJ_DEFAULT_VARIETY, 5);
+assert.equal(MJ_STYLIZE.low, 50);
+assert.equal(DEFAULT_MIDJOURNEY_SETTINGS.raw, true);
+assert.equal(DEFAULT_MIDJOURNEY_SETTINGS.hd, false);
+assert.equal(DEFAULT_MIDJOURNEY_SETTINGS.speed, "fast");
+const stockPrompt = accompanyMidjourneyPrompt("A red cup on a table.", DEFAULT_MIDJOURNEY_SETTINGS, "3:2");
+assert.match(stockPrompt, /^A red cup on a table\. --v 8\.2 --ar 3:2 --stylize 50 --weird 0 --chaos 5 --raw --sd --fast$/);
+assert.equal(stockPrompt.includes("--video"), false);
+assert.equal(stockPrompt.includes("--bs"), false);
+const changed = accompanyMidjourneyPrompt("A red cup.", normalizeMidjourneySettings({ version: "7", stylize: "high", weird: 20, variety: 0, raw: false, hd: true, speed: "relax", maxKeep: 4 }), "16:9");
+assert.match(changed, /--v 7 --ar 16:9 --stylize 250 --weird 20 --chaos 0 --hd --relax/);
+assert.equal(changed.includes("--raw"), false);
+assert.equal(normalizeMidjourneySettings({ version: "8.2 --video" }).version, "8.2");
+assert.deepEqual(
+  selectSeriesKeeps(
+    [
+      { id: "defect-high", defect: true, score: 100 },
+      { id: "clean-low", defect: false, score: 10 },
+      { id: "clean-top", defect: false, score: 90 },
+      { id: "clean-mid", defect: false, score: 40 },
+    ],
+    2,
+    4,
+  ),
+  ["clean-top", "clean-mid"],
+);
+assert.deepEqual(
+  selectSeriesKeeps(
+    [
+      { id: "a", defect: true, score: 99 },
+      { id: "b", defect: false, score: 1 },
+      { id: "c", defect: true, score: 100 },
+      { id: "d", defect: true, score: 80 },
+    ],
+    4,
+    4,
+  ),
+  ["b"],
+);
+assert.deepEqual(
+  selectSeriesKeeps(
+    [
+      { id: "a", defect: true, score: 50 },
+      { id: "b", defect: true, score: 50 },
+      { id: "c", defect: true, score: 50 },
+      { id: "d", defect: true, score: 50 },
+    ],
+    4,
+    4,
+  ),
+  [],
+);
+assert.deepEqual(
+  selectSeriesKeeps(
+    [
+      { id: "low", defect: false, score: 20 },
+      { id: "high", defect: false, score: 80 },
+    ],
+    2,
+    1,
+  ),
+  ["high"],
+);
+assert.deepEqual(
+  imageUrlsFromJobStatus(
+    {
+      images: [
+        "https://cdn.midjourney.com/job123456/0_2.png",
+        "https://cdn.midjourney.com/job123456/grid.png",
+        "https://cdn.midjourney.com/job123456/0_0.png?token=1",
+        "https://cdn.midjourney.com/job123456/0_1.webp",
+        "https://cdn.midjourney.com/job123456/0_3.jpg",
+        "https://cdn.midjourney.com/job123456/video.mp4",
+      ],
+    },
+    "job123456",
+  ),
+  [
+    "https://cdn.midjourney.com/job123456/0_0.png?token=1",
+    "https://cdn.midjourney.com/job123456/0_1.webp",
+    "https://cdn.midjourney.com/job123456/0_2.png",
+    "https://cdn.midjourney.com/job123456/0_3.jpg",
+  ],
+);
+assert.deepEqual(imageUrlsFromJobStatus({ preview: "https://cdn.midjourney.com/job123456/grid.png" }, "job123456"), [
+  "https://cdn.midjourney.com/job123456/0_0.png",
+  "https://cdn.midjourney.com/job123456/0_1.png",
+  "https://cdn.midjourney.com/job123456/0_2.png",
+  "https://cdn.midjourney.com/job123456/0_3.png",
+]);
+assert.equal(readRankScore(101), 100);
+assert.equal(readRankScore(-3), 0);
+const rankedKeep = interpretReview('{"keep":true,"defect":"none","reason":"The picture is physically sound and shows no defect.","score":82}');
+assert.equal(rankedKeep?.verdict, "keep");
+assert.equal(rankedKeep?.score, 82);
+const rankedDefect = interpretReview('{"keep":false,"defect":"anatomy","reason":"The hand has six fused fingers on the cup.","score":99}');
+assert.equal(rankedDefect?.verdict, "reject");
+assert.equal(rankedDefect?.score, 99);
 assert.equal(MODELS[0]?.id, "openai/gpt-image-2.5-sunburst");
 assert.equal(MODELS[1]?.id, DEFAULT_MODEL_ID);
 for (let index = 1; index < MODELS.length; index += 1) {
@@ -1146,10 +1268,18 @@ async function main() {
   delete process.env.OPENROUTER_API_KEY;
   delete process.env.PHOTOKEYWORDER_API_TOKEN;
 
-  assert.equal(imageProviders().length, 1);
+  assert.equal(imageProviders().length, 2);
   assert.equal(imageProviders()[0]?.id, "openrouter");
   assert.equal(imageProviders()[0]?.secretField, "openrouter");
   assert.equal(imageProviders()[0]?.models.length, 11);
+  assert.equal(imageProviders()[1]?.id, "midjourney");
+  assert.equal(imageProviders()[1]?.secretField, undefined);
+  assert.equal(imageProviders()[1]?.models.length, 1);
+  assert.equal(generationBlocker(MIDJOURNEY_MODEL_ID), MJ_NOT_CONNECTED);
+  await assert.rejects(requestMidjourneyImages({ prompt: "a red cup", mode: "fast" }), {
+    name: "MidjourneySessionError",
+    message: MJ_NOT_CONNECTED,
+  });
   assert.deepEqual(readLocalSettings(), { outputFolder: null, compoundKeywords: false, upscaleEnabled: true, cullingMode: "auto" });
   const exportDir = fs.mkdtempSync(path.join(os.tmpdir(), "lotto-export-"));
   const savedSettings = updateLocalSettings({ outputFolder: exportDir, compoundKeywords: false });
@@ -1267,6 +1397,161 @@ async function main() {
     generationLanes: 3,
   });
   assert.equal(getJobRow("job-lanes-odd")?.generation_lanes, 2);
+  createJob({
+    id: "job-midjourney",
+    orderText: "midjourney series",
+    targetCount: 4,
+    brief: christmas,
+    modelId: MIDJOURNEY_MODEL_ID,
+    autoKeyword: true,
+    safetyCap: 12,
+    simulation: false,
+    plan: plan.slice(0, 1),
+    longSide: 1500,
+    generationLanes: 5,
+    midjourney: DEFAULT_MIDJOURNEY_SETTINGS,
+  });
+  assert.equal(getJobRow("job-midjourney")?.generation_lanes, 5);
+  assert.match(getJobRow("job-midjourney")?.mj_json ?? "", /"version":"8.2"/);
+  createJob({
+    id: "job-midjourney-odd",
+    orderText: "midjourney odd",
+    targetCount: 4,
+    brief: christmas,
+    modelId: MIDJOURNEY_MODEL_ID,
+    autoKeyword: true,
+    safetyCap: 12,
+    simulation: false,
+    plan: plan.slice(0, 1),
+    longSide: 1500,
+    generationLanes: 9,
+  });
+  assert.equal(getJobRow("job-midjourney-odd")?.generation_lanes, 5);
+
+  const serial = await driveMidjourneyJobs({
+    targetCount: 3,
+    safetyCap: 40,
+    jobCap: 1,
+    maxKeep: 2,
+    nextSeries: (() => {
+      let n = 0;
+      return async () => {
+        n += 1;
+        if (n === 1) {
+          return {
+            kind: "images" as const,
+            images: [
+              { id: "s1-a", defect: true, score: 99 },
+              { id: "s1-b", defect: true, score: 98 },
+              { id: "s1-c", defect: true, score: 97 },
+              { id: "s1-d", defect: true, score: 96 },
+            ],
+          };
+        }
+        if (n === 2) {
+          return {
+            kind: "images" as const,
+            images: [
+              { id: "s2-low", defect: false, score: 10 },
+              { id: "s2-top", defect: false, score: 90 },
+              { id: "s2-mid", defect: false, score: 40 },
+              { id: "s2-bad", defect: true, score: 100 },
+            ],
+          };
+        }
+        return {
+          kind: "images" as const,
+          images: [
+            { id: "s3-only", defect: false, score: 70 },
+            { id: "s3-bad", defect: true, score: 5 },
+            { id: "s3-bad-2", defect: true, score: 4 },
+            { id: "s3-bad-3", defect: true, score: 3 },
+          ],
+        };
+      };
+    })(),
+  });
+  assert.deepEqual(serial.keptIds, ["s2-top", "s2-mid", "s3-only"]);
+  assert.equal(serial.peakInFlight, 1);
+  assert.equal(serial.jobsStarted, 3);
+  assert.equal(MJ_IMAGES_PER_JOB, 4);
+
+  let activeJobs = 0;
+  let peakJobs = 0;
+  const waiting: Array<() => void> = [];
+  let seriesNumber = 0;
+  const concurrent = driveMidjourneyJobs({
+    targetCount: 3,
+    safetyCap: 80,
+    jobCap: 2,
+    maxKeep: 1,
+    nextSeries: () => {
+      activeJobs += 1;
+      peakJobs = Math.max(peakJobs, activeJobs);
+      seriesNumber += 1;
+      const series = seriesNumber;
+      return new Promise((resolve) => {
+        waiting.push(() => {
+          activeJobs -= 1;
+          resolve({
+            kind: "images",
+            images: [
+              { id: `${series}-keep`, defect: false, score: 80 },
+              { id: `${series}-lower`, defect: false, score: 20 },
+              { id: `${series}-bad`, defect: true, score: 100 },
+              { id: `${series}-bad-2`, defect: true, score: 90 },
+            ],
+          });
+        });
+      });
+    },
+  });
+  const waitForJobs = async (count: number) => {
+    const start = Date.now();
+    while (waiting.length < count) {
+      if (Date.now() - start > 2000) throw new Error(`expected ${count} in-flight jobs`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+  await waitForJobs(2);
+  assert.equal(waiting.length, 2);
+  assert.equal(peakJobs, 2);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(waiting.length, 2);
+  waiting.shift()?.();
+  await waitForJobs(2);
+  assert.equal(peakJobs, 2);
+  let concurrentResult: Awaited<typeof concurrent> | null = null;
+  for (let turn = 0; turn < 20 && !concurrentResult; turn += 1) {
+    while (waiting.length > 0) waiting.shift()?.();
+    concurrentResult = await Promise.race([
+      concurrent.then((value) => value),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 10)),
+    ]);
+  }
+  if (!concurrentResult) throw new Error("Midjourney concurrency driver did not finish");
+  assert.equal(concurrentResult.peakInFlight, 2);
+  assert.equal(peakJobs, 2);
+  assert.equal(concurrentResult.keptIds.length, 3);
+  assert.deepEqual(concurrentResult.keptIds, ["1-keep", "2-keep", "3-keep"]);
+
+  const capped = await driveMidjourneyJobs({
+    targetCount: 10,
+    safetyCap: 4,
+    jobCap: 5,
+    maxKeep: 2,
+    nextSeries: async () => ({
+      kind: "images" as const,
+      images: [
+        { id: "x1", defect: true, score: 1 },
+        { id: "x2", defect: true, score: 1 },
+        { id: "x3", defect: true, score: 1 },
+        { id: "x4", defect: true, score: 1 },
+      ],
+    }),
+  });
+  assert.equal(capped.jobsStarted, 1);
+  assert.deepEqual(capped.keptIds, []);
   assert.equal(toJobView(getJobRow("job-lanes-odd")!).cullingMode, "auto");
   createJob({
     id: "job-manual",

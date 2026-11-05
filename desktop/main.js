@@ -1,4 +1,5 @@
 const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
+const { installMidjourney, midjourneyEnv } = require("./midjourney");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const net = require("node:net");
@@ -36,6 +37,7 @@ function localEnv(port) {
   env.LOTTO_DATA_DIR = dataDir;
   env.HOSTNAME = "127.0.0.1";
   env.PORT = String(port);
+  midjourneyEnv(env);
   if (app.isPackaged) {
     env.LOTTO_UPSCALER_DIR = path.join(process.resourcesPath, "upscaler");
   } else {
@@ -184,7 +186,7 @@ if (!gotLock) {
   app.quit();
 } else {
   app.whenReady().then(() => {
-    void createWindow();
+    void installMidjourney(ipcMain).then(() => createWindow());
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) void createWindow();
     });

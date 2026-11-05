@@ -1,6 +1,7 @@
 import { briefIssues } from "@/lib/brief";
 import { parseCreative } from "@/lib/creative";
 import { createJob, listJobSummaries } from "@/lib/db";
+import { clampMidjourneyJobs, isMidjourneyModel, normalizeMidjourneySettings } from "@/lib/midjourney";
 import { MAX_TARGET, attemptBudget, resolveModelId } from "@/lib/models";
 import { buildPlan, clampVariety } from "@/lib/planner";
 import { SCENE_CHUNK } from "@/lib/scene-plan";
@@ -67,6 +68,7 @@ async function createBatch(request: Request) {
     copySpace?: unknown;
     upscaleEnabled?: unknown;
     cullingMode?: unknown;
+    midjourney?: unknown;
   } | null;
 
   const orderText = body?.orderText?.trim() ?? "";
@@ -129,7 +131,10 @@ async function createBatch(request: Request) {
     simulation: false,
     plan,
     longSide: clampLongSide(Number(body?.longSide)),
-    generationLanes: clampGenerationLanes(Number(body?.lanes)),
+    generationLanes: isMidjourneyModel(model.id)
+      ? clampMidjourneyJobs(Number(body?.lanes))
+      : clampGenerationLanes(Number(body?.lanes)),
+    midjourney: isMidjourneyModel(model.id) ? normalizeMidjourneySettings(body?.midjourney) : null,
     visualStyle: creative.visualStyle,
     lighting: creative.lighting,
     framing: creative.framing,

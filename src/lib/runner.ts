@@ -25,6 +25,21 @@ import {
   toJobView,
   updateJob,
 } from "./db";
+import {
+  MJ_IMAGES_PER_JOB,
+  MJ_NOT_CONNECTED,
+  MJ_SESSION_EXPIRED,
+  SERIES_RANK_REASON,
+  SERIES_TARGET_REASON,
+  accompanyMidjourneyPrompt,
+  clampMidjourneyJobs,
+  driveMidjourneyJobs,
+  isMidjourneyModel,
+  isMidjourneySessionError,
+  midjourneySubmitMode,
+  readMidjourneySettings,
+  refreshMidjourneyConnection,
+} from "./midjourney";
 import { generationTier, getModel } from "./models";
 import { writeStockMetadata } from "./metadata";
 import { OPENROUTER_CREDIT_MESSAGE, isOpenRouterCreditError, openRouterConfigured } from "./openrouter";
@@ -724,11 +739,17 @@ async function runJob(jobId: string): Promise<void> {
     updateJob(jobId, { status: "failed", error: "This batch cannot continue." });
     return;
   }
+  if (isMidjourneyModel(ready.model_id)) await refreshMidjourneyConnection(0);
   const provider = providerForModel(ready.model_id);
   if (!provider || !provider.configured()) {
     updateJob(jobId, {
       status: "failed",
-      error: provider ? `The ${provider.label} API key is missing.` : "This model has no provider.",
+      error:
+        provider?.id === "midjourney"
+          ? MJ_NOT_CONNECTED
+          : provider
+            ? `The ${provider.label} API key is missing.`
+            : "This model has no provider.",
     });
     return;
   }
@@ -745,6 +766,16 @@ async function runJob(jobId: string): Promise<void> {
   const qaAbort = new AbortController();
   abortControllers.set(jobId, genAbort);
   qaAbortControllers.set(jobId, qaAbort);
+
+  if (isMidjourneyModel(ready.model_id)) {
+    try {
+      await runMidjourneyBatch(jobId, generationProvider, genAbort, qaAbort);
+    } finally {
+      if (abortControllers.get(jobId) === genAbort) abortControllers.delete(jobId);
+      if (qaAbortControllers.get(jobId) === qaAbort) qaAbortControllers.delete(jobId);
+    }
+    return;
+  }
 
   let consecutiveErrors = 0;
   let extensions = 0;
@@ -1053,6 +1084,289 @@ async function runJob(jobId: string): Promise<void> {
 
 type ImageProvider = NonNullable<ReturnType<typeof providerForModel>>;
 
+type StoredImage = {
+  id: string;
+  error: string | null;
+  relative: string | null;
+  jpeg: Buffer | null;
+  cropped: boolean;
+};
+
+async function persistGenerated(input: {
+  jobId: string;
+  raw: Buffer;
+  requestedRatio: string;
+  longSide: number;
+}): Promise<StoredImage> {
+  const imageId = crypto.randomUUID();
+  try {
+    const fitted = await fitToRatio(input.raw, input.requestedRatio, input.longSide);
+    const relative = path.join("jobs", input.jobId, `${imageId}.jpg`);
+    const absolute = absoluteImagePath(relative);
+    fs.mkdirSync(path.dirname(absolute), { recursive: true });
+    fs.writeFileSync(absoluteImagePath(engineFileRel(relative)), await engineJpeg(input.raw));
+    fs.writeFileSync(absolute, fitted.jpeg);
+    return { id: imageId, error: null, relative, jpeg: fitted.jpeg, cropped: fitted.cropped };
+  } catch (error) {
+    return {
+      id: imageId,
+      error: clientError(error, "Generation failed"),
+      relative: null,
+      jpeg: null,
+      cropped: false,
+    };
+  }
+}
+
+/**
+ * Midjourney jobs stay on the 1–5 cap. Each job is four files.
+ * Defects are dropped before max-per-series, then the highest scores are kept.
+ * Other models do not enter this loop.
+ */
+async function runMidjourneyBatch(
+  jobId: string,
+  provider: ImageProvider,
+  genAbort: AbortController,
+  qaAbort: AbortController,
+): Promise<void> {
+  const opening = getJobRow(jobId);
+  if (!opening) return;
+  const settings = readMidjourneySettings(opening.mj_json);
+  const manual = manualCull(opening);
+  const qaGate = makeGate(QA_CONCURRENCY);
+  const reserved = new Set<number>();
+  const details = new Map<string, { reason: string; cullDefects: CullDefect[] }>();
+  let failures = 0;
+  let creditStop = false;
+  let lastError = "";
+
+  const creativeOf = (row: JobRow) => ({
+    visualStyle: row.visual_style,
+    lighting: row.lighting,
+    framing: row.framing,
+    people: row.people,
+    copySpace: row.copy_space,
+  });
+
+  function pickSlot(row: JobRow): PlannedPrompt | null {
+    return (
+      selectGenerationSlots({
+        plan: readPlan(row),
+        images: listImages(jobId).map((image) => ({ slotIndex: image.slotIndex, verdict: image.verdict })),
+        width: 1,
+        reserved: [...reserved],
+      })[0] ?? null
+    );
+  }
+
+  const outcome = await driveMidjourneyJobs({
+    targetCount: opening.target_count,
+    safetyCap: opening.safety_cap,
+    jobCap: clampMidjourneyJobs(opening.generation_lanes),
+    maxKeep: manual ? MJ_IMAGES_PER_JOB : settings.maxKeep,
+    initialKept: opening.kept_count,
+    initialAttempts: opening.attempt_count,
+    stopped: () => jobStopped(jobId) || genAbort.signal.aborted,
+    onSettled: (images, chosen) => {
+      const chosenSet = new Set(chosen);
+      for (const image of images) {
+        const detail = details.get(image.id);
+        if (!detail) continue;
+        if (chosenSet.has(image.id)) {
+          settlePendingVerdict(image.id, {
+            verdict: "keep",
+            reason: manual ? "Manual review" : "No problem found.",
+            cullDefects: [],
+          });
+          continue;
+        }
+        if (image.defect) {
+          settlePendingVerdict(image.id, {
+            verdict: "reject",
+            reason: detail.reason,
+            cullDefects: detail.cullDefects,
+            verdictSource: detail.reason === STOPPED_QA_REASON ? "qa" : "qa",
+          });
+          continue;
+        }
+        settlePendingVerdict(image.id, {
+          verdict: "reject",
+          reason: chosen.length === 0 ? SERIES_TARGET_REASON : SERIES_RANK_REASON,
+        });
+      }
+    },
+    nextSeries: async () => {
+      if (genAbort.signal.aborted || jobStopped(jobId)) return { kind: "stop" };
+      const fresh = getJobRow(jobId);
+      if (!fresh || fresh.status !== "running") return { kind: "stop" };
+      let slot = pickSlot(fresh);
+      if (!slot) {
+        try {
+          const extended = await extendPlan(fresh);
+          if (!extended) return null;
+        } catch (error) {
+          if (isOpenRouterCreditError(error)) {
+            creditStop = true;
+            return { kind: "stop", error: OPENROUTER_CREDIT_MESSAGE };
+          }
+          failures += 1;
+          lastError = clientError(error, "Generation failed");
+          return failures >= 3 ? { kind: "stop", error: lastError } : { kind: "again" };
+        }
+        const newer = getJobRow(jobId);
+        if (!newer) return null;
+        slot = pickSlot(newer);
+        if (!slot) return null;
+      }
+      reserved.add(slot.index);
+      const promptSlot = slot;
+      try {
+        if (!provider.generateSeries) return { kind: "stop", error: "Midjourney did not return four images." };
+        const aspect = explicitAspectRatio(promptSlot.requestedRatio);
+        const buffers = await provider.generateSeries({
+          modelId: fresh.model_id,
+          prompt: accompanyMidjourneyPrompt(promptSlot.prompt, settings, aspect),
+          aspectRatio: aspect,
+          signal: genAbort.signal,
+          midjourneyMode: midjourneySubmitMode(settings.speed),
+        });
+        if (genAbort.signal.aborted || jobStopped(jobId)) return { kind: "stop" };
+        if (!buffers || buffers.length !== MJ_IMAGES_PER_JOB) {
+          failures += 1;
+          lastError = "Midjourney did not return four images.";
+          return failures >= 3 ? { kind: "stop", error: lastError } : { kind: "again" };
+        }
+        const stored: StoredImage[] = [];
+        for (const raw of buffers) {
+          const saved = await persistGenerated({
+            jobId,
+            raw,
+            requestedRatio: promptSlot.requestedRatio,
+            longSide: clampLongSide(fresh.long_side),
+          });
+          if (saved.error || !saved.jpeg || !saved.relative) {
+            failures += 1;
+            lastError = saved.error ?? "Generation failed";
+            return failures >= 3 ? { kind: "stop", error: lastError } : { kind: "again" };
+          }
+          stored.push(saved);
+        }
+        for (const saved of stored) {
+          insertImage({
+            id: saved.id,
+            jobId,
+            slotIndex: promptSlot.index,
+            prompt: promptSlot.prompt,
+            style: promptSlot.style,
+            requestedRatio: promptSlot.requestedRatio,
+            generateRatio: promptSlot.generateRatio,
+            cropped: saved.cropped,
+            fileRel: saved.relative,
+            verdict: "pending",
+            verdictSource: "pending",
+            reason: manual ? "Manual review" : JUDGING_REASON,
+            cullDefects: [],
+          });
+        }
+        if (manual) {
+          failures = 0;
+          return {
+            kind: "images",
+            images: stored.map((saved) => {
+              details.set(saved.id, { reason: "Manual review", cullDefects: [] });
+              return { id: saved.id, defect: false, score: 100 };
+            }),
+          };
+        }
+        const images = await Promise.all(
+          stored.map(async (saved) => {
+            await acquire(qaGate);
+            try {
+              if (qaAbort.signal.aborted || jobStopped(jobId)) {
+                details.set(saved.id, { reason: STOPPED_QA_REASON, cullDefects: [] });
+                return { id: saved.id, defect: true, score: 0 };
+              }
+              const review = await reviewImage(
+                saved.jpeg as Buffer,
+                readBrief(fresh),
+                creativeOf(fresh),
+                promptSlot.prompt,
+                qaAbort.signal,
+              );
+              const defect = review.verdict !== "keep";
+              details.set(saved.id, {
+                reason: defect ? review.reason : "No problem found.",
+                cullDefects: defect ? review.defects : [],
+              });
+              return { id: saved.id, defect, score: review.score ?? 0 };
+            } catch (error) {
+              if (isOpenRouterCreditError(error)) {
+                creditStop = true;
+                details.set(saved.id, { reason: OPENROUTER_CREDIT_MESSAGE, cullDefects: [] });
+                return { id: saved.id, defect: true, score: 0 };
+              }
+              if (error instanceof Error && error.name === "AbortError") {
+                details.set(saved.id, { reason: STOPPED_QA_REASON, cullDefects: [] });
+                return { id: saved.id, defect: true, score: 0 };
+              }
+              details.set(saved.id, { reason: clientError(error, "Generation failed"), cullDefects: [] });
+              return { id: saved.id, defect: true, score: 0 };
+            } finally {
+              release(qaGate);
+            }
+          }),
+        );
+        if (creditStop) return { kind: "stop", error: OPENROUTER_CREDIT_MESSAGE };
+        if (jobStopped(jobId) || qaAbort.signal.aborted) return { kind: "stop" };
+        failures = 0;
+        return { kind: "images", images };
+      } catch (error) {
+        if (isMidjourneySessionError(error)) throw error;
+        if (error instanceof Error && (error.name === "AbortError" || genAbort.signal.aborted)) return { kind: "stop" };
+        if (isOpenRouterCreditError(error)) {
+          creditStop = true;
+          return { kind: "stop", error: OPENROUTER_CREDIT_MESSAGE };
+        }
+        failures += 1;
+        lastError = clientError(error, "Generation failed");
+        return failures >= 3 ? { kind: "stop", error: lastError } : { kind: "again" };
+      } finally {
+        reserved.delete(promptSlot.index);
+      }
+    },
+  });
+
+  if (jobStopped(jobId) || genAbort.signal.aborted) {
+    await finishStoppedJob(jobId);
+    return;
+  }
+  if (creditStop || outcome.error === OPENROUTER_CREDIT_MESSAGE) {
+    rejectPendingImages(jobId, OPENROUTER_CREDIT_MESSAGE);
+    updateJob(jobId, { status: "failed", error: OPENROUTER_CREDIT_MESSAGE, pipelineStage: "generate" });
+    return;
+  }
+  if (outcome.error === MJ_SESSION_EXPIRED || outcome.error === MJ_NOT_CONNECTED) {
+    rejectPendingImages(jobId, outcome.error);
+    updateJob(jobId, {
+      status: "failed",
+      error: outcome.error,
+      pipelineStage: "generate",
+    });
+    return;
+  }
+  const finished = getJobRow(jobId);
+  if (outcome.error && finished && finished.kept_count < finished.target_count) {
+    rejectPendingImages(jobId, outcome.error);
+    updateJob(jobId, {
+      status: "failed",
+      error: outcome.error,
+      pipelineStage: "generate",
+    });
+    return;
+  }
+  await finishAfterGeneration(jobId, "done");
+}
+
 async function generateAttempt(input: {
   jobId: string;
   provider: ImageProvider;
@@ -1064,14 +1378,7 @@ async function generateAttempt(input: {
   quality: string | undefined;
   longSide: number;
   signal?: AbortSignal;
-}): Promise<{
-  id: string;
-  error: string | null;
-  relative: string | null;
-  jpeg: Buffer | null;
-  cropped: boolean;
-}> {
-  const imageId = crypto.randomUUID();
+}): Promise<StoredImage> {
   try {
     const raw = await input.provider.generate({
       modelId: input.modelId,
@@ -1081,25 +1388,18 @@ async function generateAttempt(input: {
       quality: input.quality,
       signal: input.signal,
     });
-    const fitted = await fitToRatio(raw, input.requestedRatio, input.longSide);
-    const relative = path.join("jobs", input.jobId, `${imageId}.jpg`);
-    const absolute = absoluteImagePath(relative);
-    fs.mkdirSync(path.dirname(absolute), { recursive: true });
-    fs.writeFileSync(absoluteImagePath(engineFileRel(relative)), await engineJpeg(raw));
-    fs.writeFileSync(absolute, fitted.jpeg);
-    return {
-      id: imageId,
-      error: null,
-      relative,
-      jpeg: fitted.jpeg,
-      cropped: fitted.cropped,
-    };
+    return persistGenerated({
+      jobId: input.jobId,
+      raw,
+      requestedRatio: input.requestedRatio,
+      longSide: input.longSide,
+    });
   } catch (error) {
     if (error instanceof Error && (error.name === "AbortError" || input.signal?.aborted)) {
-      return { id: imageId, error: "aborted", relative: null, jpeg: null, cropped: false };
+      return { id: crypto.randomUUID(), error: "aborted", relative: null, jpeg: null, cropped: false };
     }
     return {
-      id: imageId,
+      id: crypto.randomUUID(),
       error: clientError(error, "Generation failed"),
       relative: null,
       jpeg: null,

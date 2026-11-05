@@ -7,4 +7,7 @@ contextBridge.exposeInMainWorld("genesis", {
   openFolder(folder) {
     return ipcRenderer.invoke("open-folder", folder);
   },
+  connectMidjourney() {
+    return ipcRenderer.invoke("connect-midjourney");
+  },
 });

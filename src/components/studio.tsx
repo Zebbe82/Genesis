@@ -32,7 +32,22 @@ import {
 import { genesisBridge } from "@/lib/desktop";
 import { displayedReason, isParserMiss } from "@/lib/cull-reason";
 import { keptAreKeyworded, keptAreUpscaled } from "@/lib/delivery";
-import { CULL_USD_PER_CHECK, MAX_TARGET, estimateCost, formatUsd, getModel, modelMenuLabel, previewRatio, resolveModelId } from "@/lib/models";
+import {
+  DEFAULT_MIDJOURNEY_SETTINGS,
+  MJ_DEFAULT_JOBS,
+  MJ_DEFAULT_VARIETY,
+  MJ_DEFAULT_VERSION,
+  MJ_JOB_CHOICES,
+  MJ_MAX_KEEP_CHOICES,
+  MJ_STYLIZE,
+  MJ_VARIETY_MAX,
+  MJ_VARIETY_STEP,
+  MJ_WEIRD_MAX,
+  isMidjourneyModel,
+  type MidjourneySpeed,
+  type MidjourneyStylize,
+} from "@/lib/midjourney";
+import { CULL_USD_PER_CHECK, DEFAULT_MODEL_ID, MAX_TARGET, MIDJOURNEY_MODEL_ID, estimateCost, formatUsd, getModel, modelMenuLabel, previewRatio, resolveModelId } from "@/lib/models";
 import { imageCatalog } from "@/lib/providers/catalog";
 import { batchProgress, imageStep } from "@/lib/pipeline";
 import { MAX_LONG_SIDE, MIN_LONG_SIDE, isRatio } from "@/lib/ratios";
@@ -57,6 +72,7 @@ type Status = {
   photokeyworder: boolean;
   photokeyworderCredits: number | null;
   photokeyworderNote: string | null;
+  midjourney?: boolean;
 };
 
 function styleName(style: string): string {
@@ -90,6 +106,14 @@ type SidebarMemory = {
   compoundKeywords?: boolean;
   upscaleEnabled?: boolean;
   outputDir?: string | null;
+  mjVersion?: string;
+  mjStylize?: MidjourneyStylize;
+  mjWeird?: number;
+  mjVariety?: number;
+  mjRaw?: boolean;
+  mjHd?: boolean;
+  mjSpeed?: MidjourneySpeed;
+  mjMaxKeep?: number;
 };
 
 function readSidebar(): SidebarMemory {
@@ -138,7 +162,15 @@ export function Studio({ jobId }: { jobId?: string }) {
   const [targetCount, setTargetCount] = useState(25);
   const [customKeep, setCustomKeep] = useState(false);
   const [modelId, setModelId] = useState(resolveModelId(models[0]?.id));
-  const [lanes, setLanes] = useState<(typeof LANE_CHOICES)[number]>(2);
+  const [lanes, setLanes] = useState<number>(2);
+  const [mjVersion, setMjVersion] = useState(MJ_DEFAULT_VERSION);
+  const [mjStylize, setMjStylize] = useState<MidjourneyStylize>(DEFAULT_MIDJOURNEY_SETTINGS.stylize);
+  const [mjWeird, setMjWeird] = useState(DEFAULT_MIDJOURNEY_SETTINGS.weird);
+  const [mjVariety, setMjVariety] = useState(MJ_DEFAULT_VARIETY);
+  const [mjRaw, setMjRaw] = useState(true);
+  const [mjHd, setMjHd] = useState(false);
+  const [mjSpeed, setMjSpeed] = useState<MidjourneySpeed>("fast");
+  const [mjMaxKeep, setMjMaxKeep] = useState<number>(DEFAULT_MIDJOURNEY_SETTINGS.maxKeep);
   const [compoundKeywords, setCompoundKeywords] = useState(false);
   const [upscaleEnabled, setUpscaleEnabled] = useState(true);
   const [cullingMode, setCullingMode] = useState<CullingMode>("auto");
@@ -185,9 +217,26 @@ export function Studio({ jobId }: { jobId?: string }) {
     if (memory.framing) setFraming(memory.framing);
     if (memory.people) setPeople(memory.people);
     if (memory.copySpace) setCopySpace(memory.copySpace);
-    setModelId(resolveModelId(memory.modelId || legacyModel));
-    if (typeof memory.concurrency === "number" && (LANE_CHOICES as readonly number[]).includes(memory.concurrency)) {
-      setLanes(memory.concurrency as (typeof LANE_CHOICES)[number]);
+    const rememberedModel = resolveModelId(memory.modelId || legacyModel);
+    setModelId(rememberedModel);
+    if (typeof memory.concurrency === "number") {
+      if (isMidjourneyModel(rememberedModel) && (MJ_JOB_CHOICES as readonly number[]).includes(memory.concurrency)) {
+        setLanes(memory.concurrency);
+      } else if ((LANE_CHOICES as readonly number[]).includes(memory.concurrency)) {
+        setLanes(memory.concurrency);
+      }
+    }
+    if (typeof memory.mjVersion === "string" && memory.mjVersion.trim()) setMjVersion(memory.mjVersion);
+    if (memory.mjStylize === "low" || memory.mjStylize === "medium" || memory.mjStylize === "high") {
+      setMjStylize(memory.mjStylize);
+    }
+    if (typeof memory.mjWeird === "number" && Number.isFinite(memory.mjWeird)) setMjWeird(memory.mjWeird);
+    if (typeof memory.mjVariety === "number" && Number.isFinite(memory.mjVariety)) setMjVariety(memory.mjVariety);
+    if (typeof memory.mjRaw === "boolean") setMjRaw(memory.mjRaw);
+    if (typeof memory.mjHd === "boolean") setMjHd(memory.mjHd);
+    if (memory.mjSpeed === "fast" || memory.mjSpeed === "relax") setMjSpeed(memory.mjSpeed);
+    if (typeof memory.mjMaxKeep === "number" && (MJ_MAX_KEEP_CHOICES as readonly number[]).includes(memory.mjMaxKeep)) {
+      setMjMaxKeep(memory.mjMaxKeep);
     }
     if (memory.cullingMode === "manual" || memory.cullingMode === "auto") setCullingMode(memory.cullingMode);
     if (typeof memory.aspectRatio === "string" && memory.aspectRatio) setRatio(memory.aspectRatio);
@@ -201,6 +250,7 @@ export function Studio({ jobId }: { jobId?: string }) {
     if (typeof memory.compoundKeywords === "boolean") setCompoundKeywords(memory.compoundKeywords);
     if (typeof memory.upscaleEnabled === "boolean") setUpscaleEnabled(memory.upscaleEnabled);
     loadStatus();
+    const statusTimer = window.setInterval(loadStatus, 4000);
     void fetch("/api/settings", { cache: "no-store" })
       .then((response) => response.json())
       .then((payload: { outputFolder?: string | null; compoundKeywords?: boolean; upscaleEnabled?: boolean; cullingMode?: CullingMode }) => {
@@ -244,6 +294,7 @@ export function Studio({ jobId }: { jobId?: string }) {
       })
       .finally(() => setHydrated(true));
     loadJobs();
+    return () => window.clearInterval(statusTimer);
   }, [loadJobs]);
 
   useEffect(() => {
@@ -275,6 +326,14 @@ export function Studio({ jobId }: { jobId?: string }) {
       upscaleEnabled,
       cullingMode,
       outputDir: folder,
+      mjVersion,
+      mjStylize,
+      mjWeird,
+      mjVariety,
+      mjRaw,
+      mjHd,
+      mjSpeed,
+      mjMaxKeep,
     };
     window.localStorage.setItem(SIDEBAR_KEY, JSON.stringify(memory));
     window.localStorage.setItem("genesis.modelId", modelId);
@@ -299,10 +358,28 @@ export function Studio({ jobId }: { jobId?: string }) {
     upscaleEnabled,
     cullingMode,
     folder,
+    mjVersion,
+    mjStylize,
+    mjWeird,
+    mjVariety,
+    mjRaw,
+    mjHd,
+    mjSpeed,
+    mjMaxKeep,
   ]);
+
+  useEffect(() => {
+    if (!hydrated || !status) return;
+    if (isMidjourneyModel(modelId) && !status.midjourney) {
+      setModelId(DEFAULT_MODEL_ID);
+      if (!(LANE_CHOICES as readonly number[]).includes(lanes)) setLanes(2);
+    }
+  }, [hydrated, status, modelId, lanes]);
 
   const chosenRatio = ratioCustom ? customRatio.trim() : ratio;
   const model = getModel(modelId) ?? models[0];
+  const midjourneySelected = isMidjourneyModel(model?.id);
+  const midjourneyConnected = Boolean(status?.midjourney);
   const subject = themeIt === CUSTOM_THEME ? customPrompt.trim() : themeIt;
   const ratioOk = isRatio(chosenRatio);
   const ratioPreview = useMemo(() => {
@@ -388,6 +465,18 @@ export function Studio({ jobId }: { jobId?: string }) {
           longSide,
           variety,
           lanes,
+          midjourney: midjourneySelected
+            ? {
+                version: mjVersion,
+                stylize: mjStylize,
+                weird: mjWeird,
+                variety: mjVariety,
+                raw: mjRaw,
+                hd: mjHd,
+                speed: mjSpeed,
+                maxKeep: mjMaxKeep,
+              }
+            : undefined,
           customTheme: themeIt === CUSTOM_THEME,
           visualStyle,
           lighting,
@@ -491,7 +580,36 @@ export function Studio({ jobId }: { jobId?: string }) {
   const keysReady = Boolean(status?.openrouter && status.photokeyworder);
   const creditsShort =
     status?.photokeyworderCredits != null && status.photokeyworderCredits < targetCount;
-  const canStart = !starting && subject.length >= 3 && ratioOk && keysReady && !creditsShort;
+  const canStart =
+    !starting &&
+    subject.length >= 3 &&
+    ratioOk &&
+    keysReady &&
+    !creditsShort &&
+    !(midjourneySelected && !midjourneyConnected);
+
+  async function openMidjourneyLogin() {
+    const bridge = genesisBridge();
+    if (!bridge?.connectMidjourney) {
+      setError("Open the Genesis app on this computer, then use Collega Midjourney.");
+      return;
+    }
+    setError(null);
+    await bridge.connectMidjourney();
+    loadStatus();
+  }
+
+  function chooseModel(nextId: string) {
+    if (isMidjourneyModel(nextId) && !midjourneyConnected) {
+      void openMidjourneyLogin();
+      return;
+    }
+    const entering = isMidjourneyModel(nextId);
+    const leaving = isMidjourneyModel(modelId);
+    setModelId(nextId);
+    if (entering && !leaving) setLanes(MJ_DEFAULT_JOBS);
+    if (!entering && leaving && !(LANE_CHOICES as readonly number[]).includes(lanes)) setLanes(2);
+  }
 
   async function openFolder(path: string | null) {
     if (!path) return;
@@ -621,25 +739,73 @@ export function Studio({ jobId }: { jobId?: string }) {
         </Section>
 
         <Section title="2. Engine & Format">
-          <Field label="OpenRouter Model" htmlFor="model">
-            <select
-              id="model"
-              className={fieldClass}
-              value={modelId}
-              onChange={(event) => {
-                const next = resolveModelId(event.target.value);
-                setModelId(next);
-                window.localStorage.setItem("genesis.modelId", next);
-              }}
+          <div className="flex items-center justify-between gap-2">
+            <button
+              id="collega-midjourney"
+              type="button"
+              className="text-sm font-medium text-[#d5ead4] underline underline-offset-4"
+              onClick={() => void openMidjourneyLogin()}
             >
-              {models.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {modelMenuLabel(item)}
-                </option>
-              ))}
-            </select>
-          </Field>
+              Collega Midjourney
+            </button>
+            <span className="text-xs text-neutral-300">{midjourneyConnected ? "Collegato" : "Da collegare"}</span>
+          </div>
+          <div className="flex flex-col gap-1">
+            <Label id="model-label">Model</Label>
+            <div
+              id="model"
+              role="listbox"
+              aria-labelledby="model-label"
+              className="flex max-h-52 flex-col gap-1 overflow-y-auto rounded-lg border border-neutral-700 bg-[#141414] p-1"
+            >
+              {models.map((item) => {
+                const midjourneyRow = isMidjourneyModel(item.id);
+                const selected = item.id === modelId;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    data-model-id={item.id}
+                    data-mj-state={midjourneyRow ? (midjourneyConnected ? "connected" : "disconnected") : undefined}
+                    className={cn(
+                      "rounded-md px-2 py-1.5 text-left text-sm",
+                      selected ? "bg-[#d5ead4] font-medium text-[#142016]" : "text-neutral-100 hover:bg-[#262626]",
+                    )}
+                    onClick={() => chooseModel(item.id)}
+                  >
+                    <span className="block">{midjourneyRow ? "Midjourney" : modelMenuLabel(item)}</span>
+                    {midjourneyRow ? (
+                      <span className={cn("block text-xs", selected ? "text-[#243026]" : "text-neutral-400")}>
+                        4 immagini a job · {midjourneyConnected ? "Collegato" : "Da collegare"}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
           <div className="grid grid-cols-2 gap-2">
+            {midjourneySelected ? (
+              <Field label="Concurrent jobs" htmlFor="mj-jobs">
+                <select
+                  id="mj-jobs"
+                  className={fieldClass}
+                  value={lanes}
+                  onChange={(event) => {
+                    const next = Number(event.target.value);
+                    setLanes((MJ_JOB_CHOICES as readonly number[]).includes(next) ? next : MJ_DEFAULT_JOBS);
+                  }}
+                >
+                  {MJ_JOB_CHOICES.map((count) => (
+                    <option key={count} value={count}>
+                      {count}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            ) : (
             <Field label="Parallel lanes" htmlFor="lanes">
               <select
                 id="lanes"
@@ -647,7 +813,7 @@ export function Studio({ jobId }: { jobId?: string }) {
                 value={lanes}
                 onChange={(event) => {
                   const next = Number(event.target.value);
-                  setLanes((LANE_CHOICES as readonly number[]).includes(next) ? (next as (typeof LANE_CHOICES)[number]) : 2);
+                  setLanes((LANE_CHOICES as readonly number[]).includes(next) ? next : 2);
                 }}
               >
                 {LANE_CHOICES.map((count) => (
@@ -657,6 +823,7 @@ export function Studio({ jobId }: { jobId?: string }) {
                 ))}
               </select>
             </Field>
+            )}
             <Field label="Aspect ratio" htmlFor="ratio">
               <select
                 id="ratio"
@@ -689,6 +856,102 @@ export function Studio({ jobId }: { jobId?: string }) {
               onChange={(event) => setCustomRatio(event.target.value)}
               className={fieldClass}
             />
+          ) : null}
+          {midjourneySelected ? (
+            <div className="flex flex-col gap-2">
+              <p className="text-xs text-neutral-400">These settings are sent with the prompt. They do not rewrite it.</p>
+              <div className="grid grid-cols-2 gap-2">
+                <Field label="Version" htmlFor="mj-version">
+                  <input
+                    id="mj-version"
+                    value={mjVersion}
+                    onChange={(event) => setMjVersion(event.target.value)}
+                    className={fieldClass}
+                  />
+                </Field>
+                <Field label="Stylization" htmlFor="mj-stylize">
+                  <select
+                    id="mj-stylize"
+                    className={fieldClass}
+                    value={mjStylize}
+                    onChange={(event) => setMjStylize(event.target.value as MidjourneyStylize)}
+                  >
+                    <option value="low">Low ({MJ_STYLIZE.low})</option>
+                    <option value="medium">Medium ({MJ_STYLIZE.medium})</option>
+                    <option value="high">High ({MJ_STYLIZE.high})</option>
+                  </select>
+                </Field>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <Field label="Weirdness" htmlFor="mj-weird">
+                  <input
+                    id="mj-weird"
+                    type="number"
+                    min={0}
+                    max={MJ_WEIRD_MAX}
+                    value={mjWeird}
+                    onChange={(event) => setMjWeird(Number(event.target.value))}
+                    className={fieldClass}
+                  />
+                </Field>
+                <Field label="Variety" htmlFor="mj-variety">
+                  <input
+                    id="mj-variety"
+                    type="number"
+                    min={0}
+                    max={MJ_VARIETY_MAX}
+                    step={MJ_VARIETY_STEP}
+                    value={mjVariety}
+                    onChange={(event) => setMjVariety(Number(event.target.value))}
+                    className={fieldClass}
+                  />
+                </Field>
+              </div>
+              <p className="text-xs text-neutral-400">Variety starts one step above 0 so the four images are not copies.</p>
+              <div className="grid grid-cols-2 gap-2">
+                <Field label="Speed" htmlFor="mj-speed">
+                  <select
+                    id="mj-speed"
+                    className={fieldClass}
+                    value={mjSpeed}
+                    onChange={(event) => setMjSpeed(event.target.value === "relax" ? "relax" : "fast")}
+                  >
+                    <option value="fast">Fast</option>
+                    <option value="relax">Relax</option>
+                  </select>
+                </Field>
+                <Field label="Max keep per series" htmlFor="mj-max-keep">
+                  <select
+                    id="mj-max-keep"
+                    className={fieldClass}
+                    value={mjMaxKeep}
+                    onChange={(event) => setMjMaxKeep(Number(event.target.value))}
+                  >
+                    {MJ_MAX_KEEP_CHOICES.map((count) => (
+                      <option key={count} value={count}>
+                        {count}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              </div>
+              <div className="flex items-start gap-3 rounded-xl bg-[#262626] px-3 py-3">
+                <Checkbox id="mj-raw" checked={mjRaw} onCheckedChange={(checked) => setMjRaw(checked === true)} />
+                <label htmlFor="mj-raw" className="grid gap-1 text-sm text-neutral-100">
+                  <span className="font-medium">Raw</span>
+                  <span className="text-xs leading-5 text-neutral-400">On by default. Turn off for Standard styling.</span>
+                </label>
+              </div>
+              <div className="flex items-start gap-3 rounded-xl bg-[#262626] px-3 py-3">
+                <Checkbox id="mj-hd" checked={mjHd} onCheckedChange={(checked) => setMjHd(checked === true)} />
+                <label htmlFor="mj-hd" className="grid gap-1 text-sm text-neutral-100">
+                  <span className="font-medium">HD</span>
+                  <span className="text-xs leading-5 text-neutral-400">
+                    Off by default (Standard). HD uses Fast hours faster. Agency size still comes from the local 4x upscale.
+                  </span>
+                </label>
+              </div>
+            </div>
           ) : null}
           {ratioPreview?.far ? (
             <p className="text-xs text-red-300">
@@ -841,7 +1104,11 @@ export function Studio({ jobId }: { jobId?: string }) {
                 about {formatUsd(cost.usd)}
               </p>
               <p className="mt-1 text-xs leading-5 text-neutral-400">
-                {targetCount} good images · {model.name} · {lanes} {lanes === 1 ? "lane" : "lanes"}. Generation uses a safety cap of 3×.
+                {targetCount} good images · {model.name} ·{" "}
+                {midjourneySelected
+                  ? `${lanes} concurrent ${lanes === 1 ? "job" : "jobs"}, ${mjMaxKeep} kept per series. Each job is 4 images and uses your Midjourney plan.`
+                  : `${lanes} ${lanes === 1 ? "lane" : "lanes"}.`}{" "}
+                Generation uses a safety cap of 3×.
                 {cullingMode === "manual"
                   ? "Manual review (no AI QA cost)."
                   : `QA culling uses Gemini 4 Argon, about ${formatUsd(CULL_USD_PER_CHECK)} per check.`}{" "}

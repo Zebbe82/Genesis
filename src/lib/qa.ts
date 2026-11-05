@@ -13,6 +13,8 @@ export type ReviewResult = {
   defects: CullDefect[];
   namedDefect?: string;
   physicalCheck?: string;
+  /** 0–100 rank among clean images. It never decides keep or reject. */
+  score?: number;
 };
 
 const KEPT: ReviewResult = { verdict: "keep", reason: CLEAR_KEEP_REASON, defects: [] };
@@ -192,7 +194,7 @@ export function holisticInspectorPrompt(
   const topic = requestedTopic(context);
   const topicLine = topic ? `Requested topic: ${topic}. A buyer searching for this topic must recognize it in the picture.` : "";
   return `You are a senior Adobe Stock and Shutterstock inspector. Look at the picture the way a person does, and decide only after you have described it. Carefully inspect every visible hand, face, object, and utensil. Return JSON only, with keys in this exact order:
-{"scene_inventory":"What subjects, objects, and surfaces are actually visible.","physical_and_anatomical_check":"nothing, or the specific impossibility or mismatch.","keep":false,"defect":"none"|"anatomy"|"floating"|"integrity"|"style_mismatch"|"people"|"theme"|"other","reason":"One complete English sentence (10-22 words)."}
+{"scene_inventory":"What subjects, objects, and surfaces are actually visible.","physical_and_anatomical_check":"nothing, or the specific impossibility or mismatch.","keep":false,"defect":"none"|"anatomy"|"floating"|"integrity"|"style_mismatch"|"people"|"theme"|"other","reason":"One complete English sentence (10-22 words).","score":0}
 Write scene_inventory first, then physical_and_anatomical_check, and only then keep, defect, and reason. keep is true only when physical_and_anatomical_check found no impossibility and no mismatch. Perspective foreshortening, glass refraction, and a normal human pose are not impossibilities. If that check names a real impossibility or mismatch, keep must be false. Default to keep unless a human stock buyer would immediately spot a genuine AI defect.
 reason is one complete English sentence of 10 to 22 words. Never stop mid-sentence.
 You do not receive the generation scene. You receive only the requested topic, the visual style, and the people rule. Do not invent a scene prompt, and do not excuse a picture because a hidden prompt might have asked for it.
@@ -213,7 +215,7 @@ ${peopleLine}
 ${topicLine}
 ${foodLine}
 
-3. keep, defect, and reason. Set these only after scene_inventory and physical_and_anatomical_check are written. Default to keep. Set "keep": true unless there is a genuine, unmistakable AI defect that a human stock buyer would immediately spot. A normal human pose is a keep. defect is "none" when keep is true. Otherwise use "anatomy", "floating", "integrity", "style_mismatch", "people", "theme", or "other". reason states the break in one complete English sentence of 10 to 22 words.`.replace(/\n{3,}/g, "\n").trim();
+3. keep, defect, and reason. Set these only after scene_inventory and physical_and_anatomical_check are written. Default to keep. Set "keep": true unless there is a genuine, unmistakable AI defect that a human stock buyer would immediately spot. A normal human pose is a keep. defect is "none" when keep is true. Otherwise use "anatomy", "floating", "integrity", "style_mismatch", "people", "theme", or "other". reason states the break in one complete English sentence of 10 to 22 words. score is an integer from 0 to 100 used only to rank clean images against each other. score never changes keep or reject.`.replace(/\n{3,}/g, "\n").trim();
 }
 
 /** User text for the judge. Visual style, people, and the requested topic only. */
@@ -545,20 +547,36 @@ export function interpretReview(text: string, context?: ReviewContext): ReviewRe
   if (!decided) return null;
   const checkBreaks = !physicalCheckIsClear(physicalCheck);
   if (decided.verdict !== "reject" && !checkBreaks) {
-    return { ...decided, defects: [], namedDefect: defect, physicalCheck };
+    return attachScore({ ...decided, defects: [], namedDefect: defect, physicalCheck }, record);
   }
   const fromCheck = checkBreaks ? plainCustomerReason(physicalCheck) ?? englishDefect(physicalCheck) : null;
   const verdictReason =
     decided.verdict === "reject" ? decided.reason : fromCheck || "The picture breaks a physical or thematic rule.";
   const listed = defectsFromRecord(record, verdictReason);
   const inferred = defectFromReason(verdictReason);
-  return {
-    verdict: "reject",
-    reason: verdictReason,
-    namedDefect: defect || (inferred?.id ?? ""),
-    physicalCheck,
-    defects: listed.length > 0 ? listed : inferred ? [inferred] : [],
-  };
+  return attachScore(
+    {
+      verdict: "reject",
+      reason: verdictReason,
+      namedDefect: defect || (inferred?.id ?? ""),
+      physicalCheck,
+      defects: listed.length > 0 ? listed : inferred ? [inferred] : [],
+    },
+    record,
+  );
+}
+
+/** Rank score only. A high score cannot overturn a defect. */
+export function readRankScore(value: unknown): number | undefined {
+  const number = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
+  if (!Number.isFinite(number)) return undefined;
+  return Math.max(0, Math.min(100, Math.round(number)));
+}
+
+function attachScore(result: ReviewResult, record: Record<string, unknown> | null): ReviewResult {
+  const score = readRankScore(record?.score);
+  if (score == null) return result;
+  return { ...result, score };
 }
 
 /** One model reply. A truncated rejection is never turned into a keep. */

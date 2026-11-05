@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { CLEAR_KEEP_REASON, isParserMiss } from "./cull-reason";
+import { isMidjourneyModel, normalizeMidjourneySettings, type MidjourneySettings } from "./midjourney";
 import { getModel } from "./models";
 import { currentUpscale } from "./upscale-progress";
 import type {
@@ -36,6 +37,7 @@ export type JobRow = {
   plan_json: string;
   long_side: number;
   generation_lanes: number;
+  mj_json: string | null;
   visual_style: string;
   lighting: string;
   framing: string;
@@ -106,6 +108,7 @@ function openDatabase(): DatabaseSync {
       plan_json TEXT NOT NULL,
       long_side INTEGER NOT NULL DEFAULT 1200,
       generation_lanes INTEGER NOT NULL DEFAULT 2,
+      mj_json TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -146,6 +149,7 @@ function openDatabase(): DatabaseSync {
     ["upscale_enabled", "INTEGER NOT NULL DEFAULT 1"],
     ["culling_mode", "TEXT NOT NULL DEFAULT 'auto'"],
     ["pipeline_stage", "TEXT NOT NULL DEFAULT 'generate'"],
+    ["mj_json", "TEXT"],
   ];
   const freshColumns = db.prepare("PRAGMA table_info(jobs)").all() as { name: string }[];
   for (const [name, definition] of creativeColumns) {
@@ -178,6 +182,16 @@ function now(): string {
   return new Date().toISOString();
 }
 
+function storedGenerationLanes(modelId: string, value: number | undefined): number {
+  if (isMidjourneyModel(modelId)) {
+    const parsed = Math.round(Number(value));
+    if (parsed === 1 || parsed === 2 || parsed === 3 || parsed === 4 || parsed === 5) return parsed;
+    return 5;
+  }
+  if (value === 1 || value === 2 || value === 4 || value === 8 || value === 10) return value;
+  return 2;
+}
+
 export function createJob(input: {
   id: string;
   orderText: string;
@@ -198,6 +212,7 @@ export function createJob(input: {
   outputFolder?: string | null;
   upscaleEnabled?: boolean;
   cullingMode?: string;
+  midjourney?: MidjourneySettings | null;
 }): void {
   const stamp = now();
   getDb()
@@ -205,9 +220,9 @@ export function createJob(input: {
       `INSERT INTO jobs (
         id, order_text, target_count, brief_json, model_id, auto_keyword, safety_cap,
         status, kept_count, attempt_count, keyword_status, simulation, plan_json,
-        long_side, generation_lanes, visual_style, lighting, framing, people, copy_space,
+        long_side, generation_lanes, mj_json, visual_style, lighting, framing, people, copy_space,
         output_folder, upscale_enabled, culling_mode, pipeline_stage, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, 'off', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'generate', ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, 'off', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'generate', ?, ?)`,
     )
     .run(
       input.id,
@@ -220,13 +235,8 @@ export function createJob(input: {
       input.simulation ? 1 : 0,
       JSON.stringify(input.plan),
       input.longSide,
-      input.generationLanes === 1 ||
-      input.generationLanes === 2 ||
-      input.generationLanes === 4 ||
-      input.generationLanes === 8 ||
-      input.generationLanes === 10
-        ? input.generationLanes
-        : 2,
+      storedGenerationLanes(input.modelId, input.generationLanes),
+      isMidjourneyModel(input.modelId) ? JSON.stringify(normalizeMidjourneySettings(input.midjourney ?? {})) : null,
       input.visualStyle || "photo",
       input.lighting || "auto",
       input.framing || "auto",

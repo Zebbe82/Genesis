@@ -1,4 +1,4 @@
-import { ratioChoice } from "./ratios";
+import { explicitAspectRatio, ratioChoice } from "./ratios";
 import type { Brief } from "./types";
 
 export const SAFETY_MULTIPLIER = 3;
@@ -68,6 +68,10 @@ export type StockModel = {
   /** True when OpenRouter has no flat per-image price and usdPerImage is a published estimate. */
   priceIsEstimate?: boolean;
   priceNote: string;
+  /** Any ratio the planner asks for is sent as-is. Midjourney uses this. */
+  acceptsAnyRatio?: boolean;
+  /** Billed by the client's own subscription, not by an OpenRouter image price. */
+  subscription?: boolean;
 };
 
 export function formatUsd(value: number): string {
@@ -86,10 +90,11 @@ export function modelMenuLabel(model: StockModel): string {
 }
 
 /**
- * Image lineup for 0.1.22, cheapest first.
+ * OpenRouter lineup for 0.1.23, cheapest first.
  * Aspect ratios and resolutions are the integer values each OpenRouter
  * image endpoint actually accepts. Decimal ratios such as 19.5:9 are omitted.
- * A stored id that is not in this list falls back to Krea 2 Medium Turbo.
+ * Midjourney is a separate provider in the same menu, not a row in this price list.
+ * A stored OpenRouter id that is not in this list falls back to Krea 2 Medium Turbo.
  */
 export const MODELS: readonly StockModel[] = [
   {
@@ -219,11 +224,28 @@ export const MODELS: readonly StockModel[] = [
   },
 ] as const;
 
+/** Client's own Midjourney subscription. Same menu as the OpenRouter models. */
+export const MIDJOURNEY_MODEL_ID = "midjourney/v8";
+
+export const MIDJOURNEY_MODEL: StockModel = {
+  id: MIDJOURNEY_MODEL_ID,
+  name: "Midjourney",
+  role: "photo",
+  speed: "Fast",
+  blurb: "Your own Midjourney subscription. Each job returns four separate images.",
+  aspectRatios: ["1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16", "21:9"],
+  acceptsAnyRatio: true,
+  subscription: true,
+  usdPerImage: 0,
+  priceNote: "Uses your Midjourney subscription. Genesis does not send an API key.",
+};
+
 export function getModel(id: string): StockModel | undefined {
+  if (id === MIDJOURNEY_MODEL_ID) return MIDJOURNEY_MODEL;
   return MODELS.find((model) => model.id === id);
 }
 
-/** A saved id that left the lineup becomes Krea 2 Medium Turbo. */
+/** A saved OpenRouter id that left the lineup becomes Krea 2 Medium Turbo. */
 export function resolveModelId(id: string | null | undefined): string {
   return getModel(id ?? "")?.id ?? DEFAULT_MODEL_ID;
 }
@@ -246,6 +268,10 @@ export function previewRatio(modelId: string, ratio: string) {
   const model = getModel(modelId);
   if (!model) {
     throw new Error("Unknown model");
+  }
+  if (model.acceptsAnyRatio) {
+    const requested = explicitAspectRatio(ratio);
+    return { requested, generated: requested, crop: false, far: false };
   }
   return ratioChoice(ratio, model.aspectRatios);
 }

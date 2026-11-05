@@ -1,3 +1,4 @@
+import { MJ_NOT_CONNECTED, isMidjourneyModel, refreshMidjourneyConnection } from "./midjourney";
 import { openRouterConfigured, openRouterKeyRejection } from "./openrouter";
 import {
   knownPhotoKeyworderCredits,
@@ -11,6 +12,7 @@ export function generationBlocker(modelId: string): string | null {
   const provider = providerForModel(modelId);
   if (!provider) return "This model has no provider.";
   if (!provider.configured()) {
+    if (provider.id === "midjourney") return MJ_NOT_CONNECTED;
     return `The ${provider.label} API key is missing. It is required to generate images.`;
   }
   if (!openRouterConfigured()) {
@@ -33,6 +35,7 @@ export async function keywordBlocker(needed: number): Promise<string | null> {
 
 /** Presence first, then a live rejection check. Neither call generates an image. */
 export async function startBlocker(modelId: string, needed: number): Promise<string | null> {
+  if (isMidjourneyModel(modelId)) await refreshMidjourneyConnection(0);
   return (
     generationBlocker(modelId) ??
     (await keywordBlocker(needed)) ??

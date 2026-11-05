@@ -1,14 +1,15 @@
 import { imageCatalog } from "./catalog";
+import { midjourneyImageProvider } from "./midjourney";
 import { openRouterImageProvider } from "./openrouter";
 import type { ImageProvider } from "./types";
 
 /**
- * Image generation registry. OpenRouter is the only provider.
- * Adding another one later is a new module in this folder, one entry in
- * catalog.ts, and one field in secret-fields.ts. Prompts, aspect ratio,
- * culling, and PhotoKeyworder stay put. Culling keeps using the OpenRouter key.
+ * Image generation registry. OpenRouter bills its own key.
+ * Midjourney uses the desktop session on this computer and has no API key.
+ * Prompts, aspect ratio, culling, and PhotoKeyworder stay put.
+ * Culling keeps using the OpenRouter key.
  */
-const registry: readonly ImageProvider[] = [openRouterImageProvider];
+const registry: readonly ImageProvider[] = [openRouterImageProvider, midjourneyImageProvider];
 
 for (const entry of imageCatalog) {
   if (!registry.some((item) => item.id === entry.id)) {
