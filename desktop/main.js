@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, shell } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, session, shell } = require("electron");
 const { installMidjourney, logoutMidjourney, midjourneyEnv, shutdownMidjourney } = require("./midjourney");
 const { createPhotoKeyworderAuth, startPhotoKeyworderBroker } = require("./photokeyworder-auth");
 const { spawn, spawnSync } = require("node:child_process");
@@ -12,6 +12,9 @@ const repoRoot = path.resolve(__dirname, "..");
 /** The page origin keeps the same port across launches, so the studio's localStorage survives a restart. */
 const PREFERRED_PORT = devEdition ? 43174 : 43173;
 const folderToken = require("node:crypto").randomUUID();
+/** New on every launch: only this app's window and process can call the local API. */
+const apiToken = require("node:crypto").randomBytes(32).toString("hex");
+const apiHeaders = { "Content-Type": "application/json", "x-genesis-api": apiToken };
 let studioOrigin = "";
 
 function listenOn(port) {
@@ -58,6 +61,7 @@ function localEnv(port) {
   env.LOTTO_SECRETS_PATH = path.join(userData, "secrets.json");
   env.LOTTO_DATA_DIR = dataDir;
   env.GENESIS_FOLDER_TOKEN = folderToken;
+  env.GENESIS_API_TOKEN = apiToken;
   env.GENESIS_PK_SOCKET = photoKeyworderBroker.socket;
   env.GENESIS_PK_BROKER_SECRET = photoKeyworderBroker.secret;
   env.HOSTNAME = "127.0.0.1";
@@ -206,7 +210,7 @@ async function createWindow() {
         async removeLegacy() {
           const response = await fetch(`${studioOrigin}/api/photokeyworder/session`, {
             method: "DELETE",
-            headers: { Authorization: `Bearer ${photoKeyworderBroker.secret}` },
+            headers: { ...apiHeaders, Authorization: `Bearer ${photoKeyworderBroker.secret}` },
             signal: AbortSignal.timeout(2000),
           });
           if (!response.ok) throw new Error("The previous PhotoKeyworder key could not be removed.");
@@ -250,6 +254,11 @@ async function createWindow() {
   });
   try {
     await waitForServer(port, serverProcess);
+    // The window's requests (fetch, images, downloads) carry the launch token in a
+    // cookie that page scripts cannot read, so nothing changes for the user.
+    await session.defaultSession.cookies.set({
+      url: origin, name: "genesis_api", value: apiToken, httpOnly: true, sameSite: "strict",
+    });
     void win.loadURL(`${origin}/`);
   } catch {
     void win.loadURL(failureHtml("Il lavoro su questo computer non è partito. Riavvia Genesis."));
@@ -266,7 +275,7 @@ ipcMain.handle("photokeyworder-account", async (event, action) => {
     if (result.connected) {
       const response = await fetch(`${studioOrigin}/api/photokeyworder/session`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${photoKeyworderBroker.secret}` },
+        headers: { ...apiHeaders, Authorization: `Bearer ${photoKeyworderBroker.secret}` },
         signal: AbortSignal.timeout(10_000),
       }).catch(() => null);
       if (!response?.ok) return { connected: true, error: "Your account is connected. Reopen Genesis to resume keywording." };
@@ -281,7 +290,7 @@ ipcMain.handle("photokeyworder-account", async (event, action) => {
 ipcMain.handle("logout-midjourney", async (event) => {
   if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame ||
       new URL(event.senderFrame.url).origin !== studioOrigin) throw new Error("Open Connections in Genesis.");
-  const response = await fetch(studioOrigin + "/api/status", { signal: AbortSignal.timeout(15000) });
+  const response = await fetch(studioOrigin + "/api/status", { headers: apiHeaders, signal: AbortSignal.timeout(15000) });
   if (!response.ok) throw new Error("Batch status unavailable.");
   if ((await response.json()).midjourneyInUse !== false) return "busy";
   return logoutMidjourney();
@@ -301,7 +310,7 @@ ipcMain.handle("folder-culling", async (event, input = {}) => {
     payload.root = choice.filePaths[0];
   }
   const response = await fetch(studioOrigin + "/api/folder-culling", { method: "POST",
-    headers: { "Content-Type": "application/json", "x-genesis-folder": folderToken }, body: JSON.stringify(payload) });
+    headers: { ...apiHeaders, "x-genesis-folder": folderToken }, body: JSON.stringify(payload) });
   return response.json();
 });
 

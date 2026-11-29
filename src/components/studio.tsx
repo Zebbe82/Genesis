@@ -600,7 +600,7 @@ export function Studio({ jobId }: { jobId?: string }) {
     setBatchAction(action);
     setBatchActionError(null);
     try {
-      const response = await fetch(`/api/jobs/${jobId}/${action}`, { method: "POST" });
+      const response = await fetch(`/api/jobs/${jobId}/${action}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
       const payload = await response.json() as Partial<BatchControl> & { error?: string };
       if (!response.ok || !payload.status) {
         const message = payload.error ?? "Could not update the batch. Try again.";
@@ -1234,7 +1234,7 @@ function BatchWorkspace({
     setKeywording(true);
     setRefreshTick((value) => value + 1);
     try {
-      const response = await fetch(`/api/jobs/${id}/keyword`, { method: "POST" });
+      const response = await fetch(`/api/jobs/${id}/keyword`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
       const payload = (await response.json()) as JobView & { error?: string };
       if (!response.ok) {
         setError(payload.error ?? "Keywording did not start.");

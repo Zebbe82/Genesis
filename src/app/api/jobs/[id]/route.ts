@@ -1,6 +1,6 @@
 import { getJobRow, isCreditPaused, toJobView } from "@/lib/db";
 import { labEnabled } from "@/lib/lab-enabled";
-import { batchWorkInProgress, kickJob } from "@/lib/runner";
+import { batchWorkInProgress } from "@/lib/runner";
 import { qaCostSummary, reconcileQaCosts } from "@/lib/qa-costs";
 
 export const runtime = "nodejs";
@@ -13,7 +13,6 @@ export async function GET(
   const { id } = await context.params;
   const row = getJobRow(id);
   if (!row || Boolean(row.lab_sample) !== labEnabled()) return Response.json({ error: "Batch not found." }, { status: 404 });
-  if (row.status === "running") kickJob(id);
   const refreshCosts = new URL(request.url).searchParams.get("refreshCosts") === "1";
   const costs = row.lab_sample ? null : refreshCosts ? await reconcileQaCosts("batch", id, true) : qaCostSummary("batch", id);
   const cullingActive = row.status === "running" && row.pipeline_stage === "generate";
