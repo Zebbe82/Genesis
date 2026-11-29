@@ -83,7 +83,7 @@ export function PhotoKeyworderLogin({ account, onChange, onClose }: {
         const result = await genesisBridge()?.photoKeyworderAccount?.("disconnect");
         if (!result?.disconnected) throw new Error(result?.error);
       } else {
-        const response = await fetch("/api/photokeyworder/session", { method: "DELETE" });
+        const response = await fetch("/api/photokeyworder/session", { method: "DELETE", headers: { "Content-Type": "application/json" } });
         if (!response.ok) throw new Error();
       }
       await onChange();
