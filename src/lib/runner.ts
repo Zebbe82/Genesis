@@ -110,6 +110,10 @@ const globalRun = globalThis as unknown as {
   __lottoKeywording?: Set<string>;
   __lottoResuming?: Set<string>;
   __lottoDeliveryTails?: Map<string, Promise<void>>;
+  __lottoAbortControllers?: Map<string, AbortController>;
+  __lottoQaAbortControllers?: Map<string, AbortController>;
+  __lottoJobWake?: Map<string, () => void>;
+  __lottoPipelines?: Map<string, Pipeline>;
 };
 
 function runningSet(): Set<string> {
@@ -186,9 +190,11 @@ export { STOPPED_QA_REASON, USER_STOP_MESSAGE } from "./user-messages";
 
 export const JUDGING_REASON = "Judging QA...";
 
-const abortControllers = new Map<string, AbortController>();
-const qaAbortControllers = new Map<string, AbortController>();
-const jobWake = new Map<string, () => void>();
+// Kept on globalThis like runningSet: a reloaded module must still reach the
+// controllers of a batch that is already running, or Stop would not cancel it.
+const abortControllers = globalRun.__lottoAbortControllers ??= new Map<string, AbortController>();
+const qaAbortControllers = globalRun.__lottoQaAbortControllers ??= new Map<string, AbortController>();
+const jobWake = globalRun.__lottoJobWake ??= new Map<string, () => void>();
 
 function wakeJob(jobId: string): void {
   jobWake.get(jobId)?.();
@@ -335,7 +341,7 @@ type Pipeline = {
   creditBlocked: boolean;
 };
 
-const pipelines = new Map<string, Pipeline>();
+const pipelines = globalRun.__lottoPipelines ??= new Map<string, Pipeline>();
 
 function pipelineFor(jobId: string): Pipeline {
   let pipe = pipelines.get(jobId);
@@ -1642,6 +1648,7 @@ async function generateAttempt(input: {
       aspectRatio: input.aspectRatio,
       quality: input.quality,
       signal: input.signal,
+      onDiagnostic: (level, message) => logBatch(input.jobId, level, message),
     });
     return persistGenerated({
       jobId: input.jobId,

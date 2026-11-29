@@ -8,7 +8,7 @@
     "start": "next start -H 0.0.0.0 -p 4317",
     "lint": "eslint",
     "check:dev": "tsx scripts/check-dev-sample.ts && tsx scripts/check-dev-culling.ts",
-    "check": "tsx scripts/check.ts && tsx scripts/check-culling-costs.ts && tsx scripts/check-pricing.ts && tsx scripts/check-midjourney-cdn.ts && tsx scripts/check-folder-culling.ts && tsx scripts/check-photokeyworder.ts && tsx scripts/check-keywording-recovery.ts",
+    "check": "tsx scripts/check.ts && tsx scripts/check-image-stability.ts && tsx scripts/check-culling-costs.ts && tsx scripts/check-pricing.ts && tsx scripts/check-midjourney-cdn.ts && tsx scripts/check-folder-culling.ts && tsx scripts/check-photokeyworder.ts && tsx scripts/check-keywording-recovery.ts",
     "desktop": "npm --prefix desktop start"
   },
   "dependencies": {
