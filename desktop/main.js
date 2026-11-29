@@ -1,13 +1,18 @@
-const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
-const { installMidjourney, midjourneyEnv, shutdownMidjourney } = require("./midjourney");
+const { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, shell } = require("electron");
+const { installMidjourney, logoutMidjourney, midjourneyEnv, shutdownMidjourney } = require("./midjourney");
+const { createPhotoKeyworderAuth, startPhotoKeyworderBroker } = require("./photokeyworder-auth");
 const { spawn, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
 
+// Only the dev builder writes this edition to the packaged app's metadata.
+const devEdition = app.isPackaged && require("./package.json").genesisEdition === "dev";
 const repoRoot = path.resolve(__dirname, "..");
 /** The page origin keeps the same port across launches, so the studio's localStorage survives a restart. */
-const PREFERRED_PORT = 43173;
+const PREFERRED_PORT = devEdition ? 43174 : 43173;
+const folderToken = require("node:crypto").randomUUID();
+let studioOrigin = "";
 
 function listenOn(port) {
   return new Promise((resolve, reject) => {
@@ -40,11 +45,21 @@ function localEnv(port) {
   const dataDir = path.join(userData, "data");
   fs.mkdirSync(dataDir, { recursive: true });
   const env = { ...process.env };
+  if (devEdition) {
+    env.GENESIS_ADMIN_LAB = "1";
+    env.GENESIS_STUDIO_ORIGIN = `http://127.0.0.1:${port}`;
+  } else {
+    delete env.GENESIS_ADMIN_LAB;
+    delete env.GENESIS_STUDIO_ORIGIN;
+  }
   delete env.OPENROUTER_API_KEY;
   delete env.PHOTOKEYWORDER_API_TOKEN;
   delete env.LOTTO_SERVER_URL;
   env.LOTTO_SECRETS_PATH = path.join(userData, "secrets.json");
   env.LOTTO_DATA_DIR = dataDir;
+  env.GENESIS_FOLDER_TOKEN = folderToken;
+  env.GENESIS_PK_SOCKET = photoKeyworderBroker.socket;
+  env.GENESIS_PK_BROKER_SECRET = photoKeyworderBroker.secret;
   env.HOSTNAME = "127.0.0.1";
   env.PORT = String(port);
   midjourneyEnv(env);
@@ -124,6 +139,8 @@ function failureHtml(message) {
 let serverProcess = null;
 let mainWindow = null;
 let quitting = false;
+let photoKeyworderAuth;
+let photoKeyworderBroker;
 
 function killServerTree() {
   const child = serverProcess;
@@ -143,6 +160,8 @@ function killServerTree() {
 function shutdown() {
   if (quitting) return;
   quitting = true;
+  photoKeyworderAuth?.cancel();
+  photoKeyworderBroker?.close();
   shutdownMidjourney();
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) win.destroy();
@@ -156,7 +175,7 @@ async function createWindow() {
     height: 800,
     minWidth: 390,
     minHeight: 640,
-    title: "Genesis",
+    title: devEdition ? "Genesis Dev" : "Genesis",
     autoHideMenuBar: true,
     backgroundColor: "#161616",
     webPreferences: {
@@ -166,14 +185,36 @@ async function createWindow() {
       sandbox: true,
     },
   });
+  if (devEdition) {
+    // The shared renderer supplies the customer page title on navigation.
+    win.on("page-title-updated", (event) => event.preventDefault());
+  }
   mainWindow = win;
   win.on("closed", () => {
+    photoKeyworderAuth?.cancel();
     if (mainWindow === win) mainWindow = null;
     if (process.platform !== "darwin") app.quit();
   });
 
   let port;
   try {
+    if (!photoKeyworderBroker) {
+      const userData = app.getPath("userData");
+      fs.mkdirSync(userData, { recursive: true });
+      photoKeyworderAuth = createPhotoKeyworderAuth({
+        userData, safeStorage, openExternal: shell.openExternal,
+        async removeLegacy() {
+          const response = await fetch(`${studioOrigin}/api/photokeyworder/session`, {
+            method: "DELETE",
+            headers: { Authorization: `Bearer ${photoKeyworderBroker.secret}` },
+            signal: AbortSignal.timeout(2000),
+          });
+          if (!response.ok) throw new Error("The previous PhotoKeyworder key could not be removed.");
+        },
+      });
+      photoKeyworderAuth.migrate();
+      photoKeyworderBroker = await startPhotoKeyworderBroker(photoKeyworderAuth.getSession, app.getPath("temp"));
+    }
     port = await freePort();
   } catch {
     void win.loadURL(failureHtml("Non trovo una porta libera su questo computer."));
@@ -190,13 +231,21 @@ async function createWindow() {
   serverProcess.stdout?.on("data", scrub);
   serverProcess.stderr?.on("data", scrub);
   const origin = `http://127.0.0.1:${port}`;
+  studioOrigin = origin;
+  win.webContents.on("context-menu", (event, params) => {
+    if (!params.isEditable || params.formControlType !== "input-password" || params.frame?.origin !== origin) return;
+    event.preventDefault();
+    Menu.buildFromTemplate([
+      { label: "Paste", role: "paste", enabled: params.editFlags.canPaste },
+    ]).popup({ window: win, sourceType: params.menuSourceType });
+  });
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith(origin)) return { action: "allow" };
+    if (new URL(url).origin === origin) return { action: "allow" };
     if (/^https?:/i.test(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (event, url) => {
-    if (url.startsWith(origin)) return;
+    if (new URL(url).origin === origin) return;
     event.preventDefault();
   });
   try {
@@ -206,6 +255,55 @@ async function createWindow() {
     void win.loadURL(failureHtml("Il lavoro su questo computer non è partito. Riavvia Genesis."));
   }
 }
+
+ipcMain.handle("photokeyworder-account", async (event, action) => {
+  if (!mainWindow || !photoKeyworderAuth || event.sender !== mainWindow.webContents ||
+      event.senderFrame !== event.sender.mainFrame || new URL(event.senderFrame.url).origin !== studioOrigin) {
+    throw new Error("Open the PhotoKeyworder account in Genesis.");
+  }
+  if (action === "connect") {
+    const result = await photoKeyworderAuth.login();
+    if (result.connected) {
+      const response = await fetch(`${studioOrigin}/api/photokeyworder/session`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${photoKeyworderBroker.secret}` },
+        signal: AbortSignal.timeout(10_000),
+      }).catch(() => null);
+      if (!response?.ok) return { connected: true, error: "Your account is connected. Reopen Genesis to resume keywording." };
+    }
+    return result;
+  }
+  if (action === "disconnect") return photoKeyworderAuth.disconnect();
+  if (action === "cancel") return photoKeyworderAuth.cancel();
+  throw new Error("Invalid PhotoKeyworder account action.");
+});
+
+ipcMain.handle("logout-midjourney", async (event) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame ||
+      new URL(event.senderFrame.url).origin !== studioOrigin) throw new Error("Open Connections in Genesis.");
+  const response = await fetch(studioOrigin + "/api/status", { signal: AbortSignal.timeout(15000) });
+  if (!response.ok) throw new Error("Batch status unavailable.");
+  if ((await response.json()).midjourneyInUse !== false) return "busy";
+  return logoutMidjourney();
+});
+
+ipcMain.handle("folder-culling", async (event, input = {}) => {
+  if (process.platform !== "win32" || !mainWindow || event.sender !== mainWindow.webContents ||
+      event.senderFrame !== event.sender.mainFrame || new URL(event.senderFrame.url).origin !== studioOrigin) {
+    throw new Error("Available in Genesis for Windows.");
+  }
+  const { action, id, mode, page, itemId } = input;
+  if (!["scan","list","view","start","pause","resume","retry","keep","reject"].includes(action)) throw new Error("Invalid action.");
+  const payload = { action, id, mode, page, itemId };
+  if (action === "scan") {
+    const choice = await dialog.showOpenDialog(mainWindow, { title: "Choose a folder to cull", properties: ["openDirectory"] });
+    if (choice.canceled || !choice.filePaths.length) return null;
+    payload.root = choice.filePaths[0];
+  }
+  const response = await fetch(studioOrigin + "/api/folder-culling", { method: "POST",
+    headers: { "Content-Type": "application/json", "x-genesis-folder": folderToken }, body: JSON.stringify(payload) });
+  return response.json();
+});
 
 ipcMain.handle("pick-folder", async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);

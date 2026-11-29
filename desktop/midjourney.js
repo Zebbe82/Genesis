@@ -1,6 +1,8 @@
-const { BrowserWindow, session } = require("electron");
+const { app, BrowserWindow, session } = require("electron");
 const http = require("node:http");
 const crypto = require("node:crypto");
+const { downloadImageCandidates, MAX_IMAGE_BYTES } = require("./midjourney-download");
+const { CDN_ORIGIN, VERIFICATION_GRACE_MS, createCdnVerifier } = require("./midjourney-cdn");
 const {
   CHROME_UA,
   JOB_STATUS_SOURCE,
@@ -13,6 +15,7 @@ const {
   fullImageCandidates,
   isJobId,
   looksLikeGate,
+  looksLikeVerification,
   readJobStatus,
   readSubmitResult,
   submitBody,
@@ -21,7 +24,6 @@ const {
 const PARTITION = "persist:midjourney";
 const HOME = "https://www.midjourney.com/imagine";
 const SITE = "https://www.midjourney.com";
-const MIN_IMAGE_BYTES = 8000;
 
 let bridgeUrl = "";
 let bridgeToken = "";
@@ -31,8 +33,43 @@ let workWindow = null;
 let opening = null;
 let trusted = false;
 let workPinned = false;
+let signingOut = false;
+let sessionRevision = 0;
+let sessionRejected = false;
+let siteVerificationSince = null;
+let activeJobRequests = 0;
 let userAgentInstalled = false;
 let cachedUserId = "";
+let cdnWindow = null;
+const CDN_BANNER = "Complete the Cloudflare check to continue. Genesis can recover the same Midjourney job.";
+const VERIFICATION_MESSAGE = "Complete the Cloudflare check in Genesis to continue.";
+const cdnAdapter = {
+  async open(url, refresh) {
+    const fresh = !cdnWindow || cdnWindow.isDestroyed();
+    if (fresh) {
+      cdnWindow = createWindow({ show: false, title: "Midjourney — verifica download", bannerText: CDN_BANNER });
+      cdnWindow.on("closed", () => { cdnWindow = null; });
+      cdnWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    }
+    const win = cdnWindow;
+    if (fresh || refresh) {
+      await withTimeout(win.loadURL(url, { httpReferrer: `${SITE}/` }).catch((error) => {
+        if (!win.isDestroyed() && win.webContents.getURL().startsWith(CDN_ORIGIN + "/")) return;
+        throw error;
+      }), 15000, "Midjourney download page timed out");
+    }
+    return win;
+  },
+  async probe(win) {
+    if (!win || win.isDestroyed()) return { closed: true };
+    let origin = ""; try { origin = new URL(win.webContents.getURL()).origin; } catch { /* Still loading. */ }
+    return { origin, loaded: !win.webContents.isLoadingMainFrame(), gate: await pageIsGate(win) };
+  },
+  async prompt(win) { win.show(); win.focus(); await injectBanner(win, CDN_BANNER); },
+  async ready(win) { if (!win.isDestroyed()) win.hide(); },
+  pause: delay,
+};
+let cdnAccess = createCdnVerifier(cdnAdapter);
 const submitLock = createSubmitLock(SUBMIT_GAP_MS);
 
 function mjSession() {
@@ -82,6 +119,7 @@ function readBody(req, limit) {
 }
 
 function send(res, status, payload) {
+  if (res.destroyed || res.writableEnded) return;
   if (res.writableEnded || res.destroyed) return;
   const body = JSON.stringify(payload);
   res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(body) });
@@ -149,18 +187,47 @@ async function readPage(win) {
   }
 }
 
+function isVerificationPage(page) {
+  return Boolean(page && (page.gate || looksLikeVerification(page.url, page.title)));
+}
+
+function observeSiteVerification(active) {
+  siteVerificationSince = active ? siteVerificationSince ?? Date.now() : null;
+  return active && Date.now() - siteVerificationSince >= VERIFICATION_GRACE_MS;
+}
+
+function reportSessionResult(result) {
+  if (result.error === "session") {
+    sessionRejected = true;
+    trusted = false;
+    cachedUserId = "";
+  }
+  return result;
+}
+
 async function currentLink() {
+  const revision = sessionRevision;
+  const disconnected = { connected: false, ready: false, gate: false, verificationRequired: false };
+  if (signingOut) return disconnected;
   const cookies = await allCookies();
   const visible = loginWindow && !loginWindow.isDestroyed() ? loginWindow : null;
   const worker = workWindow && !workWindow.isDestroyed() ? workWindow : null;
   const page = await readPage(visible || worker);
+  if (revision !== sessionRevision) return disconnected;
   const link = classifySession({ cookies, page });
-  if (!link.hasCookies) trusted = false;
-  if (link.connected) trusted = true;
+  const siteVerification = isVerificationPage(page);
+  const verificationRequired = observeSiteVerification(siteVerification) || cdnAccess.actionRequired;
+  if (!link.hasCookies || link.gate) { trusted = false; cachedUserId = ""; }
+  const sessionAvailable = !link.gate && !sessionRejected && !visible;
+  if (sessionAvailable && link.connected) trusted = true;
   return {
-    connected: link.connected || trusted,
-    ready: link.ready || trusted,
-    gate: Boolean(page && looksLikeGate(page.url, page.title)),
+    connected: sessionAvailable && (link.connected || trusted),
+    ready: sessionAvailable && (link.ready || trusted),
+    gate: link.gate,
+    verificationRequired,
+    verificationPending: !verificationRequired && (siteVerification || cdnAccess.blocked),
+    signingIn: Boolean(visible),
+    needsSignIn: sessionRejected,
   };
 }
 
@@ -168,10 +235,13 @@ async function currentLink() {
 async function pageJson(win, path, init, timeoutMs = 30_000) {
   const source = `(async () => {
     const init = ${JSON.stringify(init || {})};
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ${timeoutMs});
     try {
       const response = await fetch(${JSON.stringify(path)}, {
         method: init.method || "GET",
         credentials: "include",
+        signal: controller.signal,
         headers: { "Content-Type": "application/json", "X-CSRF-Protection": "1" },
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
       });
@@ -180,7 +250,7 @@ async function pageJson(win, path, init, timeoutMs = 30_000) {
       return { status: response.status, body };
     } catch (error) {
       return { status: 0, body: null, network: String(error && error.message || error) };
-    }
+    } finally { clearTimeout(timer); }
   })()`;
   return withTimeout(win.webContents.executeJavaScript(source, true), timeoutMs, "timeout");
 }
@@ -192,6 +262,20 @@ async function accountId(win) {
   const id = account.body && account.body.user ? String(account.body.user.mjId || "") : "";
   if (isJobId(id)) cachedUserId = id;
   return cachedUserId;
+}
+
+async function confirmAccount(win) {
+  if (!win || win.isDestroyed() || win.webContents.isLoadingMainFrame() ||
+      new URL(win.webContents.getURL()).origin !== SITE || await pageIsGate(win)) return false;
+  const revision = sessionRevision;
+  const account = await pageJson(win, "/api/user-account", undefined, 5000);
+  const id = account.body?.user?.mjId;
+  if (revision !== sessionRevision || signingOut || win.isDestroyed() ||
+      account.status !== 200 || !isJobId(id)) return false;
+  cachedUserId = id;
+  sessionRejected = false;
+  trusted = true;
+  return true;
 }
 
 const CAPTURE_SOURCE = `(() => {
@@ -221,12 +305,14 @@ const CAPTURE_SOURCE = `(() => {
 })()`;
 
 /** Types into the imagine box like a person and reads the job id from the captured submit response. */
-async function typedSubmit(win, prompt) {
+async function typedSubmit(win, prompt, signal) {
+  if (signal?.aborted) return { error: "aborted" };
   const ready = await win.webContents.executeJavaScript(CAPTURE_SOURCE, true);
   if (!ready) return { error: "failed", detail: "no prompt box" };
-  win.webContents.focus();
+  // DOM focus above is sufficient; never activate a background MJ window.
   await win.webContents.insertText(prompt);
   await delay(400);
+  if (signal?.aborted) return { error: "aborted" };
   win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Return" });
   win.webContents.sendInputEvent({ type: "char", keyCode: "\r" });
   win.webContents.sendInputEvent({ type: "keyUp", keyCode: "Return" });
@@ -246,36 +332,47 @@ async function pageIsGate(win) {
   const title = win.webContents.getTitle();
   if (looksLikeGate(url, title)) return true;
   const page = await readPage(win);
-  return Boolean(page && looksLikeGate(page.url, page.title));
+  return Boolean(page && (page.gate || looksLikeGate(page.url, page.title)));
 }
 
-async function readyWorkWindow() {
+async function readyWorkWindow(signal) {
   const win = await ensureWorkWindow();
   if (!onSite(win.webContents.getURL())) await win.loadURL(HOME);
-  if (await pageIsGate(win)) {
-    await revealGate(win);
-    return { error: "session" };
+  let page = await readPage(win);
+  while (isVerificationPage(page) && !observeSiteVerification(true) && !signal?.aborted) {
+    await delay(500);
+    page = await readPage(win);
   }
+  if (signal?.aborted) return { error: "aborted" };
+  if (isVerificationPage(page)) return { error: "verification", detail: VERIFICATION_MESSAGE };
+  observeSiteVerification(false);
+  if (page && looksLikeGate(page.url, page.title)) return reportSessionResult({ error: "session" });
   if (!workPinned && win.isVisible()) win.hide();
   return { win };
 }
 
-async function submitJob(prompt, mode) {
+async function submitJob(prompt, mode, signal) {
   return submitLock.run(async () => {
+    if (signal?.aborted) return { error: "aborted" };
+    if (cdnAccess.blocked) {
+      try { await cdnAccess.wait(); }
+      catch (error) { return { error: "verification", detail: error.message }; }
+    }
     const link = await currentLink();
-    if (!link.ready && !link.connected) return { error: "session" };
-    const opened = await readyWorkWindow();
+    if (!link.ready && !link.verificationPending && !link.verificationRequired) return reportSessionResult({ error: "session" });
+    const opened = await readyWorkWindow(signal);
     if (opened.error) return opened;
     const win = opened.win;
     const userId = await accountId(win);
-    if (userId && typeof userId === "object") return userId;
+    if (signal?.aborted) return { error: "aborted" };
+    if (userId && typeof userId === "object") return reportSessionResult(userId);
     if (userId) {
       const sent = await pageJson(win, "/api/submit-jobs", { method: "POST", body: submitBody(prompt, mode, userId) });
       const result = readSubmitResult(sent.status, sent.body);
-      if (result.jobId || result.error === "session") return result;
+      if (result.jobId || result.error === "session") return reportSessionResult(result);
       if (sent.status >= 200 && sent.status < 300) return result;
     }
-    return typedSubmit(win, prompt);
+    return reportSessionResult(await typedSubmit(win, prompt, signal));
   });
 }
 
@@ -286,77 +383,87 @@ async function jobStatus(jobId) {
     method: "POST",
     body: { jobIds: [jobId], _frontend_source: JOB_STATUS_SOURCE },
   });
-  return readJobStatus(jobId, answer.status, answer.body);
-}
-
-function imageBytes(type, bytes) {
-  if (bytes.length < MIN_IMAGE_BYTES) return null;
-  if (type && !type.startsWith("image/") && !type.includes("octet-stream")) return null;
-  return bytes;
-}
-
-async function downloadOne(url, win) {
-  try {
-    const response = await mjSession().fetch(url, {
-      headers: {
-        "user-agent": CHROME_UA,
-        accept: "image/avif,image/webp,image/png,image/jpeg,*/*",
-        referer: "https://www.midjourney.com/",
-      },
-    });
-    if (response.ok) {
-      const got = imageBytes(response.headers.get("content-type") || "", Buffer.from(await response.arrayBuffer()));
-      if (got) return got;
-    } else if (response.status === 404) {
-      return null;
-    }
-  } catch {
-    // The page fetch below uses the logged-in cookies when session.fetch is blocked.
+  if (answer.network) return { error: "network", detail: `Job status request: ${answer.network}` };
+  if (answer.status >= 200 && answer.status < 300 && !Array.isArray(answer.body)) {
+    return { error: "status", detail: "Job status returned invalid JSON instead of a job list." };
   }
-  if (!win || win.isDestroyed()) return null;
-  try {
-    const result = await win.webContents.executeJavaScript(
-      `fetch(${JSON.stringify(url)}, { credentials: "include" }).then(async (response) => {
-        if (!response.ok) return null;
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        if (bytes.length < ${MIN_IMAGE_BYTES}) return null;
-        let binary = "";
-        const step = 32768;
-        for (let index = 0; index < bytes.length; index += step) binary += String.fromCharCode.apply(null, bytes.subarray(index, index + step));
-        return btoa(binary);
-      }).catch(() => null)`,
-      true,
-    );
-    if (typeof result === "string" && result.length > 32) {
-      return imageBytes("", Buffer.from(result, "base64"));
-    }
-  } catch {
-    return null;
-  }
-  return null;
+  return reportSessionResult(readJobStatus(jobId, answer.status, answer.body));
 }
 
-/** Four separate full-size files, png first. Called only after job-status says completed. */
+async function sessionImage(url, signal) {
+  const response = await mjSession().fetch(url, {
+    signal, cache: "no-store", credentials: "include",
+    headers: { "user-agent": CHROME_UA, accept: "image/png,image/jpeg,image/webp,image/avif,*/*", referer: `${SITE}/` },
+  });
+  const type = response.headers.get("content-type") || "";
+  const challenge = response.headers.get("cf-mitigated") === "challenge";
+  if (!response.ok || challenge) return { status: response.status, type, bytes: null, challenge };
+  if (Number(response.headers.get("content-length")) > MAX_IMAGE_BYTES) throw new Error("image exceeds download size limit");
+  return { status: response.status, type, bytes: Buffer.from(await response.arrayBuffer()) };
+}
+
+async function pageImage(url, win, timeoutMs) {
+  if (!win || win.isDestroyed()) throw new Error("Midjourney session window unavailable");
+  const result = await win.webContents.executeJavaScript(`(async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ${timeoutMs});
+    try {
+      const response = await fetch(${JSON.stringify(url)}, { credentials: "include", cache: "no-store", signal: controller.signal });
+      const type = response.headers.get("content-type") || "";
+      const challenge = response.headers.get("cf-mitigated") === "challenge";
+      if (!response.ok || challenge) return { status: response.status, type, challenge };
+      if (Number(response.headers.get("content-length")) > ${MAX_IMAGE_BYTES}) throw new Error("image exceeds download size limit");
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.length > ${MAX_IMAGE_BYTES}) throw new Error("image exceeds download size limit");
+      let binary = "";
+      for (let index = 0; index < bytes.length; index += 32768) binary += String.fromCharCode.apply(null, bytes.subarray(index, index + 32768));
+      return { status: response.status, type, base64: btoa(binary) };
+    } catch (error) {
+      return { status: 0, network: String(error && error.message || error) };
+    } finally { clearTimeout(timer); }
+  })()`, true);
+  if (result?.network) throw new Error(result.network);
+  return { status: result?.status || 0, type: result?.type || "", challenge: result?.challenge === true, bytes: typeof result?.base64 === "string" ? Buffer.from(result.base64, "base64") : null };
+}
+
+/** Download four files concurrently with bounded session/page fallbacks. Never submit a new job here. */
 async function jobFiles(jobId) {
   const opened = await readyWorkWindow();
-  const win = opened.win || null;
-  const images = [];
-  for (const candidates of fullImageCandidates(jobId)) {
-    let got = null;
-    for (const url of candidates) {
-      got = await downloadOne(url, win);
-      if (got) break;
+  if (opened.error) return opened;
+  let verificationDiagnostics = [];
+  let results = await Promise.all(fullImageCandidates(jobId).map((candidates) => downloadImageCandidates(candidates, {
+    sessionFetch: sessionImage,
+    pageFetch: (url, _signal, timeoutMs) => pageImage(url, opened.win, timeoutMs),
+  })));
+  const challenge = results.find((result) => result.challengeUrl);
+  if (challenge) {
+    cdnAccess.requireVerification(challenge.challengeUrl);
+    const initialDiagnostics = results.flatMap((result, index) => result.diagnostics.map((line) => `slot ${index + 1}: ${line}`));
+    verificationDiagnostics = initialDiagnostics;
+    try {
+      const win = await cdnAccess.wait(true);
+      // The renderer now has the CDN's own origin and the same persistent session.
+      results = await Promise.all(fullImageCandidates(jobId).map((candidates) => downloadImageCandidates(candidates, {
+        sessionFetch: (url, _signal, timeout) => pageImage(url, win, timeout),
+        sessionLabel: "CDN page",
+        requestMs: 8000, totalMs: 20000,
+      })));
+      const unresolved = results.find((result) => result.challengeUrl);
+      if (unresolved) cdnAccess.requireVerification(unresolved.challengeUrl);
+    } catch (error) {
+      return { error: "verification", detail: error.message, diagnostics: [...initialDiagnostics, "Download paused for user Cloudflare verification; no new job submitted."] };
     }
-    if (!got) return { error: "download", detail: `slot ${images.length}` };
-    images.push(got.toString("base64"));
   }
-  return { images };
+  const diagnostics = [...verificationDiagnostics, ...results.flatMap((result, index) => result.diagnostics.map((line) => `slot ${index + 1}: ${line}`))];
+  const missing = results.findIndex((result) => !result.bytes);
+  if (missing >= 0) return { error: "download", detail: `image ${missing + 1}/4 unavailable: ${results[missing].diagnostics.slice(-2).join("; ")}`, diagnostics };
+  return { images: results.map((result) => result.bytes.toString("base64")), diagnostics };
 }
 
-async function injectBanner(win) {
+async function injectBanner(win, bannerText = LOGIN_BANNER) {
   if (!win || win.isDestroyed()) return;
   const source = `(() => {
-    const text = ${JSON.stringify(LOGIN_BANNER)};
+    const text = ${JSON.stringify(bannerText)};
     let bar = document.getElementById("genesis-mj-banner");
     if (!bar) {
       bar = document.createElement("div");
@@ -371,25 +478,19 @@ async function injectBanner(win) {
   await win.webContents.executeJavaScript(source, true).catch(() => undefined);
 }
 
-function wireWindow(win, { showOnGate, banner }) {
+function wireWindow(win, { banner, bannerText }) {
   applyWindowAgent(win);
   const onLoad = () => {
     void (async () => {
       if (win.isDestroyed()) return;
-      const url = win.webContents.getURL();
-      const title = win.webContents.getTitle();
-      if (banner) await injectBanner(win);
-      if (showOnGate && looksLikeGate(url, title)) {
-        if (!win.isDestroyed()) win.show();
-        await injectBanner(win);
-      }
+      if (banner) await injectBanner(win, bannerText);
     })();
   };
   win.webContents.on("did-finish-load", onLoad);
   win.webContents.on("dom-ready", onLoad);
 }
 
-function createWindow({ show, title, banner = false }) {
+function createWindow({ show, title, banner = false, bannerText = LOGIN_BANNER }) {
   const win = new BrowserWindow({
     show,
     width: 1200,
@@ -405,7 +506,8 @@ function createWindow({ show, title, banner = false }) {
       backgroundThrottling: false,
     },
   });
-  wireWindow(win, { showOnGate: !banner, banner });
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  wireWindow(win, { banner, bannerText });
   return win;
 }
 
@@ -426,41 +528,27 @@ async function ensureWorkWindow() {
   return opening;
 }
 
-async function revealGate(win) {
-  if (!win || win.isDestroyed()) return;
-  win.show();
-  win.focus();
-  await injectBanner(win);
-}
-
 function armLoginWatch(win) {
+  let checking = false;
   const timer = setInterval(() => {
-    void (async () => {
-      if (!win || win.isDestroyed()) {
-        clearInterval(timer);
-        return;
-      }
-      const page = await readPage(win);
-      const cookies = await allCookies();
-      const link = classifySession({ cookies, page });
-      if (link.connected) {
-        trusted = true;
-        clearInterval(timer);
-        if (!win.isDestroyed()) win.close();
-      }
-    })();
+    if (checking || win.isDestroyed()) return;
+    checking = true;
+    void confirmAccount(win).then((confirmed) => {
+      if (confirmed && !win.isDestroyed()) win.close();
+    }).catch(() => false).finally(() => { checking = false; });
   }, 1500);
   win.on("closed", () => clearInterval(timer));
 }
 
 function openLoginWindow() {
+  if (signingOut) return;
   if (loginWindow && !loginWindow.isDestroyed()) {
     loginWindow.show();
     loginWindow.focus();
     void injectBanner(loginWindow);
     return;
   }
-  cachedUserId = "";
+  reportSessionResult({ error: "session" });
   loginWindow = createWindow({ show: true, title: LOGIN_BANNER, banner: true });
   loginWindow.webContents.setWindowOpenHandler(() => ({
     action: "allow",
@@ -479,23 +567,66 @@ function openLoginWindow() {
   armLoginWatch(loginWindow);
   loginWindow.on("closed", () => {
     loginWindow = null;
-    if (workWindow && !workWindow.isDestroyed()) {
+    if (!signingOut && workWindow && !workWindow.isDestroyed()) {
       const url = workWindow.webContents.getURL();
       if (!onSite(url) || looksLikeGate(url, workWindow.webContents.getTitle())) {
         void workWindow.loadURL(HOME).catch(() => undefined);
       }
     }
   });
-  void loginWindow.loadURL(HOME).then(() => injectBanner(loginWindow));
+  const win = loginWindow;
+  void win.loadURL(HOME).then(() => injectBanner(win)).catch(() => undefined);
+}
+
+async function connectMidjourney() {
+  if (signingOut) return "busy";
+  if (!loginWindow && await ensureWorkWindow().then(confirmAccount).catch(() => false)) return "connected";
+  openLoginWindow();
+  return "opened";
 }
 
 function showWorkWindow() {
+  if (signingOut) return;
+  if (cdnAccess.blocked) {
+    void cdnAccess.show().catch(() => undefined);
+    return;
+  }
+  if (loginWindow && !loginWindow.isDestroyed()) {
+    loginWindow.show();
+    loginWindow.focus();
+    return;
+  }
   workPinned = true;
   void ensureWorkWindow().then((win) => {
     if (!win || win.isDestroyed()) return;
     win.show();
     win.focus();
-  });
+  }).catch(() => undefined);
+}
+
+async function logoutMidjourney() {
+  if (activeJobRequests || signingOut) return "busy";
+  signingOut = true;
+  sessionRevision++;
+  try {
+    trusted = false;
+    cachedUserId = "";
+    sessionRejected = false;
+    siteVerificationSince = null;
+    workPinned = false;
+    cdnAccess = createCdnVerifier(cdnAdapter);
+    const profile = mjSession();
+    // Includes account-provider popups opened from the Midjourney login window.
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && win.webContents.session === profile) win.destroy();
+    }
+    await profile.clearData();
+    await profile.clearAuthCache();
+    await profile.cookies.flushStore();
+    return "logged-out";
+  } finally {
+    signingOut = false;
+  }
 }
 
 function startBridge() {
@@ -505,10 +636,33 @@ function startBridge() {
       send(res, 401, { error: "unauthorized" });
       return;
     }
+    const usesSession = req.method === "POST" && ["/submit", "/status", "/files"].includes(req.url);
+    if (usesSession && signingOut) {
+      send(res, 200, { error: "session" });
+      return;
+    }
+    if (usesSession) activeJobRequests++;
     try {
+      if (req.method === "POST" && req.url === "/recycle-cull-file" && process.platform === "win32") {
+        const { file, digest } = JSON.parse(await readBody(req, 64 * 1024));
+        const path = require("node:path");
+        const fs = require("node:fs/promises");
+        const dir = path.dirname(file);
+        if (path.basename(path.dirname(dir)) !== "_Rejected" || !/^[a-f0-9-]{36}$/.test(path.basename(dir)) ||
+            path.relative(await fs.realpath(file), file) !== "" || !(await fs.lstat(file)).isFile() ||
+            crypto.createHash("sha256").update(await fs.readFile(file)).digest("hex") !== digest) {
+          send(res, 409, { recycled: false }); return;
+        }
+        await require("electron").shell.trashItem(file);
+        send(res, 200, { recycled: true });
+        return;
+      }
       if (req.method === "GET" && req.url === "/session") {
         const link = await currentLink();
-        send(res, 200, { connected: link.connected, ready: link.ready });
+        send(res, 200, { connected: link.connected, ready: link.ready, verificationRequired: link.verificationRequired,
+          verificationPending: link.verificationPending, signingIn: link.signingIn, needsSignIn: link.needsSignIn,
+          runtime: { version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome,
+            platform: process.platform, arch: process.arch, gate: link.gate } });
         return;
       }
       if (req.method === "POST" && req.url === "/show") {
@@ -524,7 +678,9 @@ function startBridge() {
           send(res, 400, { error: "failed", detail: "empty prompt" });
           return;
         }
-        send(res, 200, await submitJob(prompt, mode));
+        const submission = new AbortController();
+        res.once("close", () => { if (!res.writableEnded) submission.abort(); });
+        send(res, 200, await submitJob(prompt, mode, submission.signal));
         return;
       }
       if (req.method === "POST" && (req.url === "/status" || req.url === "/files")) {
@@ -541,6 +697,8 @@ function startBridge() {
     } catch (error) {
       const message = error instanceof Error ? error.message : "failed";
       send(res, 200, { error: message === "timeout" ? "timeout" : "failed", detail: message === "timeout" ? "timeout" : "bridge" });
+    } finally {
+      if (usesSession) activeJobRequests--;
     }
   });
   bridgeServer = server;
@@ -559,10 +717,7 @@ function startBridge() {
 async function installMidjourney(ipcMain) {
   installUserAgent();
   await startBridge();
-  ipcMain.handle("connect-midjourney", () => {
-    openLoginWindow();
-    return true;
-  });
+  ipcMain.handle("connect-midjourney", connectMidjourney);
   ipcMain.handle("show-midjourney", () => {
     showWorkWindow();
     return true;
@@ -571,11 +726,12 @@ async function installMidjourney(ipcMain) {
 
 /** Hidden windows and the bridge socket would otherwise keep the process alive after the main window closes. */
 function shutdownMidjourney() {
-  for (const win of [loginWindow, workWindow]) {
+  for (const win of [loginWindow, workWindow, cdnWindow]) {
     if (win && !win.isDestroyed()) win.destroy();
   }
   loginWindow = null;
   workWindow = null;
+  cdnWindow = null;
   if (bridgeServer) {
     bridgeServer.close();
     if (typeof bridgeServer.closeAllConnections === "function") bridgeServer.closeAllConnections();
@@ -590,4 +746,4 @@ function midjourneyEnv(env) {
   return env;
 }
 
-module.exports = { installMidjourney, midjourneyEnv, shutdownMidjourney };
+module.exports = { installMidjourney, logoutMidjourney, midjourneyEnv, shutdownMidjourney };

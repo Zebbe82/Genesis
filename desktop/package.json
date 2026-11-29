@@ -1,6 +1,6 @@
 {
   "name": "lotto-desktop",
-  "version": "0.1.23",
+  "version": "0.1.33-b",
   "private": true,
   "description": "Genesis desktop app. Keys stay in the OS user-data folder, not in this package.",
   "main": "main.js",
@@ -10,6 +10,7 @@
     "dist": "node bundle-server.js && electron-builder --win portable --win nsis --mac dmg --mac zip",
     "dist:win": "node bundle-server.js && electron-builder --win portable --win nsis",
     "dist:win:portable": "node bundle-server.js && electron-builder --win portable --x64",
+    "dist:win:portable:dev": "node bundle-server.js && electron-builder --config dev-builder.js --win portable --x64",
     "dist:mac": "node bundle-server.js && electron-builder --mac dmg --mac zip"
   },
   "devDependencies": {
@@ -26,8 +27,11 @@
     "files": [
       "main.js",
       "preload.js",
+      "photokeyworder-auth.js",
       "midjourney.js",
       "midjourney-logic.js",
+      "midjourney-download.js",
+      "midjourney-cdn.js",
       "package.json"
     ],
     "extraResources": [
@@ -42,7 +46,9 @@
       {
         "from": "upscaler",
         "to": "upscaler",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       }
     ],
     "portable": {
@@ -52,11 +58,15 @@
       "target": [
         {
           "target": "portable",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         },
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ]
     },
@@ -70,11 +80,17 @@
       "target": [
         {
           "target": "dmg",
-          "arch": ["arm64", "x64"]
+          "arch": [
+            "arm64",
+            "x64"
+          ]
         },
         {
           "target": "zip",
-          "arch": ["arm64", "x64"]
+          "arch": [
+            "arm64",
+            "x64"
+          ]
         }
       ]
     }

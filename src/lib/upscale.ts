@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import sharp from "sharp";
 import { writeStockMetadata } from "./metadata";
+import { upscalePlan, type UpscaleMode } from "./export-resolution";
 
 export const UPSCALE_MODEL = "4xNomos8kSC";
 
@@ -33,11 +34,7 @@ export function upscaleArgs(inputPng: string, outputPng: string, modelsDir: stri
       `The model folder name must contain "models". ${NOT_THE_AGENCY_FILE}`,
     );
   }
-  const args = ["-i", inputPng, "-o", outputPng, "-z", "4", "-m", modelsDir, "-n", UPSCALE_MODEL];
-  if (args.includes("-s")) {
-    throw new UpscaleError(`Lo scale di uscita non va passato. ${NOT_THE_AGENCY_FILE}`);
-  }
-  return args;
+  return ["-i", inputPng, "-o", outputPng, "-z", "4", "-m", modelsDir, "-n", UPSCALE_MODEL];
 }
 
 export function windowsVulkanDirs(env: NodeJS.ProcessEnv = process.env): string[] {
@@ -100,7 +97,8 @@ export function upscalerLayout(root = process.env.LOTTO_UPSCALER_DIR?.trim() || 
   if (!root) {
     throw new UpscaleError(`The upscaler is missing inside Genesis. ${NOT_THE_AGENCY_FILE}`);
   }
-  const resolved = path.resolve(root);
+  // Electron packages the upscaler separately through extraResources.
+  const resolved = path.resolve(/* turbopackIgnore: true */ root);
   return {
     root: resolved,
     exe: path.join(resolved, "upscayl-bin.exe"),
@@ -165,28 +163,35 @@ function runUpscayl(exe: string, args: string[]): Promise<{ code: number | null;
   });
 }
 
+export async function prepareUpscaleInput(sourceJpeg: string, inputPng: string, mode: UpscaleMode, requestedRatio?: string) {
+  const input = sharp(sourceJpeg, { failOn: "none" });
+  const { width, height } = await input.metadata();
+  if (!width || !height || width < 2 || height < 2) {
+    throw new UpscaleError(`Image dimensions are unavailable. ${NOT_THE_AGENCY_FILE}`);
+  }
+  const plan = upscalePlan(mode, width, height, requestedRatio);
+  if (plan.width !== width || plan.height !== height) input.resize(plan.width, plan.height, { fit: "fill" });
+  await input.png().toFile(inputPng);
+  return plan;
+}
+
 export async function upscaleToAgency(
   sourceJpeg: string,
   agencyJpeg: string,
   meta: { title: string; description: string; keywords: string[] },
+  mode: UpscaleMode = "standard",
+  requestedRatio?: string,
 ): Promise<void> {
   const layout = upscalerLayout();
   assertBundled(layout);
   assertVulkan(path.dirname(layout.exe));
-
-  const before = await sharp(sourceJpeg, { failOn: "none" }).metadata();
-  const width = before.width ?? 0;
-  const height = before.height ?? 0;
-  if (width < 2 || height < 2) {
-    throw new UpscaleError(`Immagine senza dimensioni. ${NOT_THE_AGENCY_FILE}`);
-  }
 
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "genesis-upscale-"));
   const inputPng = path.join(work, "input.png");
   const outputPng = path.join(work, "output.png");
   const tempJpeg = path.join(work, "agency.jpg");
   try {
-    await sharp(sourceJpeg, { failOn: "none" }).png().toFile(inputPng);
+    const { width, height, scale } = await prepareUpscaleInput(sourceJpeg, inputPng, mode, requestedRatio);
     const args = upscaleArgs(inputPng, outputPng, layout.models);
     const result = await runUpscayl(layout.exe, args);
     const failure = describeUpscaleExit(result.code, result.stderr);
@@ -195,8 +200,8 @@ export async function upscaleToAgency(
       throw new UpscaleError(`Local upscale produced no output file. ${NOT_THE_AGENCY_FILE}`);
     }
     const after = await sharp(outputPng, { failOn: "none" }).metadata();
-    if (after.width !== width * 4 || after.height !== height * 4) {
-      throw new UpscaleError(`L'ingrandimento non è 4x. ${NOT_THE_AGENCY_FILE}`);
+    if (after.width !== width * scale || after.height !== height * scale) {
+      throw new UpscaleError(`The upscaler returned an unexpected image size. ${NOT_THE_AGENCY_FILE}`);
     }
     await sharp(outputPng, { failOn: "none" }).jpeg({ quality: 92 }).toFile(tempJpeg);
     await writeStockMetadata(tempJpeg, meta);

@@ -1,4 +1,5 @@
 import type { Style } from "./types";
+import { backgroundRules, parseBackground, type Background } from "./background";
 
 export const VISUAL_STYLES = ["photo", "illustration", "render3d"] as const;
 export type VisualStyle = (typeof VISUAL_STYLES)[number];
@@ -16,6 +17,7 @@ export const COPY_SPACE_CHOICES = ["auto", "side", "centered"] as const;
 export type CopySpace = (typeof COPY_SPACE_CHOICES)[number];
 
 export type CreativeControls = {
+  background?: Background;
   visualStyle: VisualStyle;
   lighting: Lighting;
   framing: Framing;
@@ -144,8 +146,10 @@ export function parseCreative(input: {
   framing?: unknown;
   people?: unknown;
   copySpace?: unknown;
+  background?: unknown;
 } | null | undefined): CreativeControls {
   return {
+    background: parseBackground(input?.background),
     visualStyle: oneOf(input?.visualStyle, VISUAL_STYLES, "photo"),
     lighting: oneOf(input?.lighting, LIGHTING_CHOICES, "auto"),
     framing: oneOf(input?.framing, FRAMING_CHOICES, "auto"),
@@ -155,10 +159,10 @@ export function parseCreative(input: {
 }
 
 export const ILLUSTRATION_LOCK =
-  "2D flat vector digital illustration, stylized graphic artwork — strictly illustrated artwork only, NOT a photograph, NO photorealistic skin or camera lens.";
+  "2D flat vector digital illustration, crisp outlines.";
 
 export const RENDER3D_LOCK =
-  "3D stylized studio render, modeled 3D geometry, soft subsurface clay/studio shading — 3D render only, NOT a real-world photograph.";
+  "3D stylized studio render, modeled geometry.";
 
 const PHOTO_LANGUAGE: { pattern: RegExp; replacement: string }[] = [
   { pattern: /\bphotorealistic\b/gi, replacement: "stylized" },
@@ -186,22 +190,22 @@ export function stripPhotoLanguage(text: string): string {
 export function styleLead(style: VisualStyle): string {
   if (style === "illustration") return ILLUSTRATION_LOCK;
   if (style === "render3d") return RENDER3D_LOCK;
-  return "Photorealistic commercial microstock photograph of one coherent scene.";
+  return "Commercial photograph.";
 }
 
 export function peopleClause(people: People): string {
   if (people === "none") {
-    return "No people, no hands, no gloved hands, no human limbs. No faces and no body parts. Objects and spaces only.";
+    return "Objects and spaces only.";
   }
   if (people === "with") {
-    return "Include people in the scene. Keep every person fully inside the frame unless this is a deliberate close-up of the work.";
+    return "People in the scene.";
   }
-  return "Keep people fully inside the frame unless this is a deliberate close-up of the work.";
+  return "";
 }
 
 export function copyClause(copySpace: CopySpace): string {
-  if (copySpace === "side") return "Leave clear copy space on the left or the right for a banner.";
-  if (copySpace === "centered") return "Keep the subject centered. Do not leave an empty banner area.";
+  if (copySpace === "side") return "Clear copy space on one side.";
+  if (copySpace === "centered") return "Centered subject.";
   return "";
 }
 
@@ -212,6 +216,11 @@ export function peopleSafeScene(scene: string, people: People, theme: string): s
       scene,
     )
   ) {
+    if (/\bchristmas\b/i.test(theme)) {
+      return /\bsanta\b/i.test(scene)
+        ? "A ceramic Santa figurine beside wrapped Christmas gifts and pine branches"
+        : "Christmas baubles, pine branches and wrapped gifts arranged on linen";
+    }
     return `A ${theme} arrangement of objects and spaces only, with nobody present`;
   }
   return scene;
@@ -297,6 +306,7 @@ export function creativeRules(controls: CreativeControls, subject = ""): string[
     controls.framing === "auto" ? "" : `Framing is ${FRAME_CLAUSE[controls.framing]}.`,
     peopleClause(controls.people),
     copyClause(controls.copySpace),
+    backgroundRules(controls.background),
     foodMustStayFresh(subject) ? `Every food, drink, produce, and culinary scene must show ${FRESH_FOOD_LINE}.` : "",
   ];
   return rules.filter(Boolean);

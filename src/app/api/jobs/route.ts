@@ -1,14 +1,14 @@
 import { briefIssues } from "@/lib/brief";
+import { labEnabled } from "@/lib/lab-enabled";
 import { parseCreative } from "@/lib/creative";
 import { createJob, listJobSummaries } from "@/lib/db";
-import { clampMidjourneyJobs, isMidjourneyModel, normalizeMidjourneySettings } from "@/lib/midjourney";
-import { MAX_TARGET, attemptBudget, resolveModelId } from "@/lib/models";
+import { MJ_IMAGES_PER_JOB, clampMidjourneyJobs, isMidjourneyModel, midjourneyAttemptBudget, normalizeMidjourneySettings } from "@/lib/midjourney";
+import { MAX_TARGET, attemptBudget, PRIMARY_CULL_MODEL, resolveModelId } from "@/lib/models";
 import { buildPlan, clampVariety } from "@/lib/planner";
 import { SCENE_CHUNK } from "@/lib/scene-plan";
 import { startBlocker } from "@/lib/preflight";
 import { providerForModel } from "@/lib/providers";
 import { redactSecrets } from "@/lib/redact";
-import { clampLongSide } from "@/lib/ratios";
 import { clampGenerationLanes, kickJob } from "@/lib/runner";
 import { parseCullingMode, readLocalSettings } from "@/lib/settings";
 import { DESTINATION_REQUIRED } from "@/lib/user-messages";
@@ -18,7 +18,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export function GET() {
-  return Response.json({ jobs: listJobSummaries() });
+  return Response.json({ jobs: labEnabled() ? listJobSummaries(-1, true) : listJobSummaries() });
 }
 
 function asBrief(value: unknown): Brief | null {
@@ -57,7 +57,6 @@ async function createBatch(request: Request) {
     targetCount?: number;
     brief?: unknown;
     modelId?: string;
-    longSide?: number;
     variety?: number;
     lanes?: number;
     customTheme?: boolean;
@@ -66,8 +65,11 @@ async function createBatch(request: Request) {
     framing?: unknown;
     people?: unknown;
     copySpace?: unknown;
+    background?: unknown;
     upscaleEnabled?: unknown;
     cullingMode?: unknown;
+    judgeModel?: string;
+    labSample?: boolean;
     midjourney?: unknown;
   } | null;
 
@@ -75,6 +77,9 @@ async function createBatch(request: Request) {
   const targetCount = Number(body?.targetCount);
   const brief = asBrief(body?.brief);
   const modelId = resolveModelId(body?.modelId);
+  const labSample = labEnabled();
+  if (body?.labSample && !labSample) return Response.json({ error: "The culling laboratory is not available in this version." }, { status: 400 });
+  if (body?.judgeModel && body.judgeModel !== PRIMARY_CULL_MODEL) return Response.json({ error: "Automatic quality checking uses the built-in judge." }, { status: 400 });
   const provider = providerForModel(modelId);
   const model = provider?.models.find((item) => item.id === modelId);
   if (orderText.length < 3 || !brief || !model) {
@@ -96,15 +101,20 @@ async function createBatch(request: Request) {
       { status: 400 },
     );
   }
-  if (!readLocalSettings().outputFolder?.trim()) {
+  if (!labSample && !readLocalSettings().outputFolder?.trim()) {
     return Response.json({ error: DESTINATION_REQUIRED }, { status: 400 });
   }
-  const blocked = await startBlocker(model.id, targetCount);
+  const blocked = await startBlocker(model.id, targetCount, labSample);
   if (blocked) {
     return Response.json({ error: blocked }, { status: 400 });
   }
 
-  const safetyCap = attemptBudget(targetCount);
+  const settings = readLocalSettings();
+  const cullingMode = labSample ? "manual" : parseCullingMode(body?.cullingMode, settings.cullingMode);
+  const midjourney = isMidjourneyModel(model.id) ? normalizeMidjourneySettings(body?.midjourney) : null;
+  const safetyCap = midjourney
+    ? midjourneyAttemptBudget(targetCount, cullingMode === "manual" ? MJ_IMAGES_PER_JOB : midjourney.maxKeep)
+    : attemptBudget(targetCount);
   const variety = clampVariety(Number(body?.variety ?? 0));
   const creative = parseCreative(body);
   const chunk = Math.min(SCENE_CHUNK, safetyCap);
@@ -115,10 +125,8 @@ async function createBatch(request: Request) {
     variety,
     creative,
   });
-  const settings = readLocalSettings();
   const outputFolder = settings.outputFolder;
   const upscaleEnabled = typeof body?.upscaleEnabled === "boolean" ? body.upscaleEnabled : settings.upscaleEnabled;
-  const cullingMode = parseCullingMode(body?.cullingMode, settings.cullingMode);
   const id = crypto.randomUUID();
   createJob({
     id,
@@ -126,23 +134,27 @@ async function createBatch(request: Request) {
     targetCount,
     brief,
     modelId: model.id,
-    autoKeyword: true,
+    autoKeyword: !labSample,
+    labSample,
     safetyCap,
     simulation: false,
     plan,
-    longSide: clampLongSide(Number(body?.longSide)),
+    longSide: 0,
     generationLanes: isMidjourneyModel(model.id)
       ? clampMidjourneyJobs(Number(body?.lanes))
       : clampGenerationLanes(Number(body?.lanes)),
-    midjourney: isMidjourneyModel(model.id) ? normalizeMidjourneySettings(body?.midjourney) : null,
+    midjourney,
     visualStyle: creative.visualStyle,
     lighting: creative.lighting,
     framing: creative.framing,
     people: creative.people,
     copySpace: creative.copySpace,
-    outputFolder,
-    upscaleEnabled,
+    background: creative.background,
+    outputFolder: labSample ? null : outputFolder,
+    upscaleEnabled: !labSample && upscaleEnabled,
     cullingMode,
+    keywording: settings.keywording,
+    judgeModel: PRIMARY_CULL_MODEL,
   });
   kickJob(id);
   return Response.json({ id }, { status: 201 });

@@ -1,13 +1,17 @@
+import type { AccountingObserver } from "./openrouter-accounting";
 import sharp from "sharp";
 import { foodMustStayFresh, FRESH_FOOD_LINE, parseCreative, type CreativeControls, type VisualStyle } from "./creative";
 import type { Brief, CullDefect } from "./types";
-import { chatTextFailover, extractJson, isOpenRouterCreditError } from "./openrouter";
-import { cullChainFor, isNoPeople, PRIMARY_CULL_MODEL } from "./models";
+import { chatText, extractJson, isOpenRouterCreditError } from "./openrouter";
+import { ACTIVE_CULL_JUDGE, BACKUP_CULL_JUDGE, PRIMARY_CULL_MODEL, isNoPeople } from "./models";
 import { categorySubject, coreSubject } from "./themes";
-import { CLEAR_KEEP_REASON, isParserMiss } from "./cull-reason";
+import { CLEAR_KEEP_REASON, QA_DOUBT_REASON, QA_ERROR_REASON, QA_INVALID_REASON, QA_TIMEOUT_REASON, isParserMiss, isUnjudgedReason } from "./cull-reason";
 import { cullModuleById, type CullModule } from "./cull-checklist";
+import { labEnabled } from "./lab-enabled";
+import type { LabProfile } from "./lab-types";
 
 export type ReviewResult = {
+  judgeModel?: string;
   verdict: "keep" | "reject";
   reason: string;
   defects: CullDefect[];
@@ -20,6 +24,17 @@ export type ReviewResult = {
 };
 
 const KEPT: ReviewResult = { verdict: "keep", reason: CLEAR_KEEP_REASON, defects: [] };
+
+export const QA_ATTEMPT_MS = 90_000;
+export const QA_FIRST_TOKENS = 1200;
+export const QA_DETAIL_TOKENS = 1800;
+
+export class QualityCheckError extends Error {
+  constructor(message = QA_ERROR_REASON) {
+    super(message);
+    this.name = "QualityCheckError";
+  }
+}
 
 const DANGLING_WORDS = new Set([
   "a",
@@ -48,16 +63,14 @@ const STYLE_ILLUSTRATION = "The image is a realistic photograph instead of the r
 const STYLE_RENDER = "The image is a real-world photograph instead of the requested 3D render.";
 const STYLE_PHOTO = "The image is an illustration instead of the requested realistic photograph.";
 const PEOPLE_NONE = "Visible person or hand in a No People batch.";
-const CUT_VERDICT = "The quality check was cut off before a verdict, so this image was not kept.";
 const ROTTEN_FOOD = "The food looks rotten, spoiled, moldy, or unappetizingly decayed.";
 const HAND_OR_PERSON = /\b(hand|hands|person|people|human|finger|fingers|palm|body)\b/i;
 
 /** Do not shrink a generated frame below this edge. Larger files are fit inside it. */
 export const QA_MAX_EDGE = 1536;
+const QA_TEXT_EDGE = 2304;
 
 export const JUDGE_PRIMARY = PRIMARY_CULL_MODEL;
-export const JUDGE_SECOND = "qwen/qwen3-vl-235b-a22b-instruct";
-export const JUDGE_TIEBREAK = ["openai/gpt-5.4-mini", "openai/gpt-5.6-luna", "anthropic/claude-haiku-5.5"] as const;
 
 const REAL_DEFECTS = new Set([
   "anatomy",
@@ -195,33 +208,41 @@ export function holisticInspectorPrompt(
     : "";
   const topic = requestedTopic(context);
   const topicLine = topic ? `Requested topic: ${topic}. A buyer searching for this topic must recognize it in the picture.` : "";
-  return `You are a senior Adobe Stock and Shutterstock inspector. Look at the picture the way a person does, and decide only after you have described it. Carefully inspect every visible hand, face, object, and utensil. Return JSON only, with keys in this exact order:
-{"scene_inventory":"What subjects, objects, and surfaces are actually visible.","physical_and_anatomical_check":"nothing, or the specific impossibility or mismatch.","keep":false,"defect":"none"|"anatomy"|"floating"|"integrity"|"style_mismatch"|"people"|"theme"|"other","reason":"One complete English sentence (10-22 words).","score":0,"visual_group":"short-composition-tag"}
-Write scene_inventory first, then physical_and_anatomical_check, and only then keep, defect, and reason. keep is true only when physical_and_anatomical_check found no impossibility and no mismatch. Perspective foreshortening, glass refraction, and a normal human pose are not impossibilities. If that check names a real impossibility or mismatch, keep must be false. Default to keep unless a human stock buyer would immediately spot a genuine AI defect.
-reason is one complete English sentence of 10 to 22 words. Never stop mid-sentence.
+  const backgroundLine = creative.background === "white"
+    ? "Requested background: isolated on pure white with shadowless lighting, suitable for a clean cutout. Reject clearly visible cast shadows, gray halos, gradients or a visible horizon. Essential subject props are allowed. A plain white void is the requested studio setup, not a floating-object defect."
+    : creative.background === "black"
+      ? "Requested background: isolated on a seamless black background. Essential props and natural contact shadows are allowed; a room, street, landscape or visibly different backdrop is a background mismatch."
+      : "";
+  return `You are a senior commercial stock image inspector. Carefully inspect every visible hand, face, object, and utensil, and the WHOLE scene. Return compact JSON only:
+{"decision":"keep|reject|review","defect":"none|anatomy|faces|animals|floating|integrity|geometry|perspective|light|food|clothes|architecture|vehicles|text|artifacts|framing|background|style_mismatch|people|theme|other","reason":"One short English sentence.","focus":null,"score":80,"visual_group":"short-composition-tag"}
+Do the scene inventory and physical checks internally; do NOT output an inventory, checklist or reasoning transcript. Aim for less than 100 visible output tokens. reason is at most 18 words. Never stop mid-sentence.
+Use decision keep only after all global checks pass, defect none, and reason "No problem found." Default to keep for a sound picture. Clearly visible defects mean decision reject with a specific defect and reason.
+Use decision review only for a specific, potentially visible defect that a second look can resolve. Do not request a second look merely because a hidden part or tiny distant detail cannot be counted. Natural occlusion alone is not uncertainty or a defect. For a real doubt, explain it and set focus to [y_min,x_min,y_max,x_max] in coordinates 0..1000 of the FULL image, or null for a scene-wide doubt. The second inspection should resolve the doubt when visible evidence allows it.
 You do not receive the generation scene. You receive only the requested topic, the visual style, and the people rule. Do not invent a scene prompt, and do not excuse a picture because a hidden prompt might have asked for it.
 
-1. scene_inventory. First note the camera angle (eye-level, overhead / top-down flat-lay, or close-up) and what the subjects are doing. Then describe only what is in the frame: the subjects, the objects, and the surfaces they meet, including table edges, walls, floors, counters, and the background. Count the people. Say where every visible hand, arm, leg, and head sits. Name any liquid, flame, smoke, taut line, and readable text. Do not decide yet.
+1. Global inventory, internally. Note camera angle, subjects and actions, all visible objects, surfaces and boundaries. Check the whole frame, including the background; count body and object parts. Inspect animals, faces, proportions, perspective, shadows, reflections, clothing, architecture, vehicles, text and generation artifacts as well as hands. Do not decide yet.
 Perspective foreshortening and glass refraction are not defects. In an overhead / top-down shot, an open laptop screen viewed from above naturally looks like a thin tilted strip along the bottom edge of the keyboard. That is normal perspective foreshortening, not a backwards or incomplete laptop. Fingers seen through a colored glass bottle are normal optical refraction, not deformed fingers. A raised hand with the palm facing the camera naturally has the thumb on the outer side. Do not invent a left/right thumb-side error when a hand has five normal, well-formed fingers. Two people lying side by side with their inner arms resting next to each other is a normal pose.
 
-2. physical_and_anatomical_check. Apply ordinary real-world laws to every element you just listed. Write "nothing" only when every law below holds. Otherwise name the break.
-Anatomical ownership and structure. Every visible hand, arm, leg, or head must connect to one specific body. A person has two hands and two arms. A limb that connects to nobody, or an extra limb when that body already has its pair, is a defect. Fused, extra, or deformed fingers and impossible joints are defects. A hand holding a cup, handle, pan, utensil, or viewed from the side naturally shows only 3 or 4 visible fingers because the thumb or other fingers are occluded behind the object. Natural perspective occlusion with normal finger joints is a PERFECT hand — KEEP IT (keep: true). Do NOT reject a normal grip as "missing fingers". Animal paws, fur, fabric folds, shadows, leaves, food shapes, and cutlery handles or tines are NOT human hands or people. Only reject for people or anatomy when an unmistakable human body part or human hand is clearly visible. Reject a person with three arms or three hands, or a disembodied orphan hand on a desk when that person's two hands are already visible elsewhere. Clearly fused, melted, or extra fingers are defects. Five normal, well-formed fingers are not.
+2. Physical and anatomical checks, internally. Check every element against the rules below. A short output must never mean a partial inspection.
+Anatomical ownership and structure. Every visible hand, arm, leg, or head must connect to one specific body. A person has two hands and two arms. A limb that connects to nobody, or an extra limb when that body already has its pair, is a defect. Fused, extra, or deformed fingers and impossible joints are defects. A hand holding a cup, handle, pan, utensil, or viewed from the side naturally shows only 3 or 4 visible fingers because the thumb or other fingers are occluded behind the object. Natural perspective occlusion with normal finger joints is a PERFECT hand — KEEP IT. Do NOT reject a normal grip as "missing fingers". Animal paws, fur, fabric folds, shadows, leaves, food shapes, and cutlery handles or tines are NOT human hands or people. Only reject for people or anatomy when an unmistakable human body part or human hand is clearly visible. Reject a person with three arms or three hands, or a disembodied orphan hand on a desk when that person's two hands are already visible elsewhere. Clearly fused, melted, or extra fingers are defects. Five normal, well-formed fingers are not.
 Support, boundaries, and gravity. For every object, find the surface under it and compare the object's base and center of mass with that surface's real edge. If the surface ends before the object ends, and the overhang has nothing under it, the object is unsupported. A brush, spoon, stick, or utensil touching an object only from above or the side does NOT support its weight. Legs, feet, and brackets must actually meet the surface below them. An object fixed to a vertical wall with no shelf or support that can hold it, or a support that stops in empty air, is unsupported. A bowl bolted directly to a wall, or a tray leg floating above the counter, is unsupported. An object hanging past a table edge over empty floor space is unsupported. A solid object with nothing under it and nobody holding it is floating. A bottle or other object floating in mid-air while the hand only holds the pulled-out dropper cap above it is floating.
 Functional scene logic. Reject a person holding or looking at a desktop monitor whose screen faces the empty side of the desk away from them. Reject a laptop that is only a keyboard base with no screen lid attached at all. An open laptop seen from above, with the screen foreshortened into a thin strip, is complete and is a keep.
 Equilibrium and tilt. An unheld rigid object cannot lean or tilt so that its center of mass falls outside its base of support unless a visible prop, hand, or brace is holding it up. Every object resting on the same surface must share one gravity and one perspective. A vessel lying on its side cannot behave as if it were upright.
 Liquid physics and sealed containers. Liquid in a stationary, untouched vessel rests level with gravity. It does not splash, swirl, or climb the wall on its own, and it does not stay sideways in a tilted or lying vessel. Liquid cannot pour, spray, or pass through a closed cap, cork, lid, or solid wall. Liquid pouring from thin air, or spraying through a closed cork, has no source.
-Causal origin and object geometry. A pour, stream, flame, smoke plume, or taut line must start at a real source in the right place: an open container, spout, wick, or anchor that is actually there and aimed at it. A phenomenon that begins in empty space, or from the outside of a closed vessel, has no source. Inspect cutlery, utensils, tools, and vessels from end to end. MUST REJECT any object with duplicated or mirrored functional ends or a missing handle: a fork with prongs or tines on both ends (two toothed ends and no handle), a spoon with bowls on both ends, a knife with blades on both ends, a brush or pen with tips on both ends, a balloon with two functional ends, or a cup or mug with malformed or merged double handles. Reject unreadable text or watermarks. An object that does not belong with the subject, and makes the picture about something else, is a mismatch.
+Causal origin and object geometry. A pour, stream, flame, smoke plume, or taut line must start at a real source in the right place: an open container, spout, wick, or anchor that is actually there and aimed at it. A phenomenon that begins in empty space, or from the outside of a closed vessel, has no source. Inspect cutlery, utensils, tools, and vessels from end to end. MUST REJECT any object with duplicated or mirrored functional ends or a missing handle: a fork with prongs or tines on both ends (two toothed ends and no handle), a spoon with bowls on both ends, a knife with blades on both ends, a brush or pen with tips on both ends, a balloon with two functional ends, or a cup or mug with malformed or merged double handles. Reject watermarks or visibly malformed lettering that affects the image. An object that does not belong with the subject, and makes the picture about something else, is a mismatch.
 Topic, medium, and people. A viewer who was told only the requested topic must be able to name that topic from the picture. An unusual or playful situation is acceptable when the topic is still what the picture is about. A picture that is really some other subject is a mismatch.
 ${styleLine}
 ${peopleLine}
 ${topicLine}
+${backgroundLine}
 ${foodLine}
 
-3. keep, defect, and reason. Set these only after scene_inventory and physical_and_anatomical_check are written. Default to keep. Set "keep": true unless there is a genuine, unmistakable AI defect that a human stock buyer would immediately spot. A normal human pose is a keep. defect is "none" when keep is true. Otherwise use "anatomy", "floating", "integrity", "style_mismatch", "people", "theme", or "other". reason states the break in one complete English sentence of 10 to 22 words. score is an integer from 0 to 100 used only to rank clean images against each other. score never changes keep or reject. visual_group is a short lowercase tag of the pose, camera angle, and setting, such as "overhead-cocoa" or "doorway-evening". Two pictures with the same composition must share it. visual_group never changes keep or reject.`.replace(/\n{3,}/g, "\n").trim();
+3. Return only the compact decision after checking the entire scene. Use focus [y0,x0,y1,x1] in 0..1000 for a text rejection or a visual doubt. Text that is simply small, naturally out of focus, or too distant to read is not evidence of malformed lettering. score is 0-100 and ranks clean images only; it never changes the verdict. visual_group describes composition only and never changes the verdict. Preserve legitimate stylization and clearly intentional humorous or paradoxical concepts when the requested subject remains recognizable; inspect their execution for unintended structural defects.`.replace(/\n{3,}/g, "\n").trim();
 }
 
 /** User text for the judge. Visual style, people, and the requested topic only. */
 export function inspectorUserText(input: {
+  background?: string;
   visualStyle: string;
   people: string;
   baseSubject?: string;
@@ -232,6 +253,7 @@ export function inspectorUserText(input: {
     input.visualStyle === "illustration" ? "illustration" : input.visualStyle === "render3d" ? "render3d" : "photo";
   const people = input.people === "none" || input.people === "no_people" ? "none" : "allowed";
   const lines = [`Requested Visual Style: ${style}.`, `Requested People rule: ${people}.`];
+  if (input.background === "white" || input.background === "black") lines.push(`Requested isolated background: ${input.background}.`);
   const topic = requestedTopic(input);
   if (topic) lines.push(`Requested topic: ${topic}.`);
   const base = (input.baseSubject ?? "").trim();
@@ -240,7 +262,7 @@ export function inspectorUserText(input: {
     lines.push(`Food must look ${FRESH_FOOD_LINE}.`);
   }
   lines.push("Carefully inspect every visible hand, face, object, and utensil.");
-  lines.push("Write scene_inventory, then physical_and_anatomical_check, then keep.");
+  lines.push("Inspect the entire scene and return only the compact decision JSON.");
   return lines.join(" ");
 }
 
@@ -265,23 +287,6 @@ export function resolveNoPeopleConfirmation(primary: ReviewResult, gemini: Revie
   if (primary.verdict !== "reject") return primary;
   if (gemini?.verdict === "keep") return { verdict: "keep", reason: CLEAR_KEEP_REASON, defects: [] };
   return primary;
-}
-
-function rawPeopleVerdict(text: string): PeopleVerdict | null {
-  try {
-    const parsed = extractJson(text) as { keep?: unknown; defect?: unknown; reason?: unknown };
-    if (!parsed || typeof parsed !== "object") return null;
-    const keep = parsed.keep === true || parsed.keep === "true";
-    const rejected = parsed.keep === false || parsed.keep === "false";
-    if (!keep && !rejected) return null;
-    return {
-      keep,
-      defect: typeof parsed.defect === "string" ? parsed.defect : "",
-      reason: typeof parsed.reason === "string" ? parsed.reason : "",
-    };
-  } catch {
-    return null;
-  }
 }
 
 const UNSURE =
@@ -440,9 +445,9 @@ function moduleForReason(reason: string): CullModule | undefined {
 }
 
 function defectFromReason(reason: string): CullDefect | null {
-  const module = moduleForReason(reason);
-  if (!module) return null;
-  return { id: module.id, title: module.title, reason };
+  const cullModule = moduleForReason(reason);
+  if (!cullModule) return null;
+  return { id: cullModule.id, title: cullModule.title, reason };
 }
 
 function defectsFromRecord(record: Record<string, unknown> | null, fallback: string): CullDefect[] {
@@ -453,8 +458,8 @@ function defectsFromRecord(record: Record<string, unknown> | null, fallback: str
     if (!item || typeof item !== "object") continue;
     const fields = item as Record<string, unknown>;
     const id = typeof fields.id === "string" ? fields.id.trim() : "";
-    const module = cullModuleById(id);
-    if (!module) continue;
+    const cullModule = cullModuleById(id);
+    if (!cullModule) continue;
     const written = typeof fields.reason === "string" ? fields.reason : fallback;
     if (UNSURE.test(written)) continue;
     const reason =
@@ -462,7 +467,7 @@ function defectsFromRecord(record: Record<string, unknown> | null, fallback: str
       englishDefect(written) ??
       (plainCustomerReason(fallback) ? fallback : null);
     if (!reason || isParserMiss(reason)) continue;
-    found.push({ id: module.id, title: module.title, reason });
+    found.push({ id: cullModule.id, title: cullModule.title, reason });
   }
   return found;
 }
@@ -593,87 +598,249 @@ function attachScore(result: ReviewResult, record: Record<string, unknown> | nul
 
 /** One model reply. A truncated rejection is never turned into a keep. */
 export function settleReview(text: string, context?: ReviewContext): ReviewResult {
+  if (isParserMiss(text)) throw new QualityCheckError();
   const parsed = interpretReview(text, context);
   if (parsed?.verdict === "reject") return parsed;
   if (parsed?.verdict === "keep") return { ...parsed, defects: [] };
   if (verdictWasCut(text)) {
-    return { verdict: "reject", reason: CUT_VERDICT, defects: [] };
+    throw new QualityCheckError();
   }
-  return KEPT;
+  throw new QualityCheckError();
 }
 
-async function nativeQaJpeg(jpeg: Buffer): Promise<Buffer> {
-  const meta = await sharp(jpeg, { failOn: "none" }).metadata();
-  const long = Math.max(meta.width ?? 0, meta.height ?? 0);
-  if (long > 0 && long <= QA_MAX_EDGE && meta.format === "jpeg") return jpeg;
-  const edge = qaEdge(long || QA_MAX_EDGE);
-  return sharp(jpeg, { failOn: "none" })
-    .resize({ width: edge, height: edge, fit: "inside", withoutEnlargement: true })
+async function nativeQaJpeg(jpeg: Buffer, maxEdge = QA_MAX_EDGE): Promise<Buffer> {
+  return sharp(jpeg, { failOn: "warning" }).rotate().flatten({ background: "white" })
+    .resize({ width: maxEdge, height: maxEdge, fit: "inside", withoutEnlargement: true })
     .jpeg({ quality: 92 })
     .toBuffer();
 }
 
+type FocusBox = [number, number, number, number];
+type CompactReview = {
+  decision: "keep" | "reject" | "review";
+  inconsistent?: boolean;
+  reason: string;
+  focus: FocusBox | null;
+  textIssue: boolean;
+  confirmsTextDefect: boolean;
+  result: ReviewResult | null;
+};
+
+const TEXT_FEATURE = /\b(?:text|letterforms?|lettering|letters?|characters?|words?|typography|signage|inscriptions?|watermarks?)\b/i;
+const TEXT_PROBLEM = /\b(?:illegible|unreadable|hard to read|cannot be read|too small|blurr\w*|out of focus|garbled|gibberish|jumbled|nonsense|malformed|deformed|fused|merged|watermarks?)\b/i;
+const TEXT_EVIDENCE = {
+  deformed_letters: /\b(?:deformed|distorted|malformed|fused|merged|overlapping)\b/i,
+  garbled_words: /\b(?:garbled|gibberish|jumbled|nonsense|nonsensical)\b/i,
+  watermark: /\bwatermarks?\b/i,
+};
+
+function isLocalFocus(focus: FocusBox | null): focus is FocusBox {
+  return focus !== null && (focus[2] - focus[0]) * (focus[3] - focus[1]) < 800_000;
+}
+
+const DEFECT_MODULES: Record<string, string> = {
+  anatomy: "anatomia", faces: "volti", animals: "animali", floating: "sospesi",
+  integrity: "geometria", geometry: "geometria", perspective: "prospettiva",
+  light: "luce", food: "cibo", clothes: "abiti", architecture: "architettura",
+  vehicles: "veicoli", text: "testi", artifacts: "artefatti", framing: "inquadratura", theme: "tema",
+  background: "coerenza",
+};
+
+/** Accept complete JSON despite harmless formatting; partial/contradictory replies cannot pass. */
+export function parseCompactReview(text: string, archive = false): CompactReview | null {
+  let record: Record<string, unknown> | null;
+  try {
+    const json = text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1");
+    const value = JSON.parse(json);
+    record = value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+  if (!record) return null;
+  const candidate = record.decision ?? record.verdict ?? (typeof record.keep === "boolean" ? record.keep ? "keep" : "reject" : null);
+  if (typeof candidate !== "string" || !["keep", "reject", "review"].includes(candidate.trim().toLowerCase())) return null;
+  const decision = candidate.trim().toLowerCase() as CompactReview["decision"];
+  const rawDefect = typeof record.defect === "string" ? record.defect.trim().toLowerCase() : "";
+  if (!rawDefect) return null;
+  const alias: Record<string, string> = { hands: "anatomy", hand: "anatomy", style: "style_mismatch", objects: "integrity" };
+  const canonical = alias[rawDefect] ?? rawDefect;
+  let defect = ["none", "style_mismatch", "people", "other", ...Object.keys(DEFECT_MODULES)].includes(canonical) ? canonical : "other";
+  const reason = typeof record.reason === "string" ? record.reason.trim() : "";
+  if (!reason || isUnjudgedReason(reason)) return null;
+  if (["integrity", "geometry", "artifacts", "other"].includes(defect) && TEXT_FEATURE.test(reason) && TEXT_PROBLEM.test(reason)) defect = "text";
+  const raw = record.focus;
+  const focus: FocusBox | null = Array.isArray(raw) && raw.length === 4 &&
+    raw.every((value) => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1000) &&
+    raw[2] > raw[0] && raw[3] > raw[1] ? raw as FocusBox : null;
+  const textIssue = defect === "text";
+  const confirmsTextDefect = textIssue && isLocalFocus(focus) &&
+    Object.entries(TEXT_EVIDENCE).some(([key, evidence]) => record?.text_evidence === key && evidence.test(reason));
+  const check = typeof record.physical_and_anatomical_check === "string" ? record.physical_and_anatomical_check : "";
+  // A different clean sentence is not an error. Only a positively stated defect
+  // contradicts a keep; ignore negated clauses such as "no extra fingers".
+  const positiveReason = reason.replace(/\b(?:no|not|without)\b[^.!?;]*/gi, "");
+  const contradictsKeep = /\b(extra|fused|melted|floating|deformed|broken|missing|six fingers|three hands|three arms)\b/i.test(positiveReason);
+  const conflicts = typeof record.keep === "boolean" && decision !== "review" && record.keep !== (decision === "keep");
+  const conflictingVerdict = typeof record.decision === "string" && typeof record.verdict === "string" && record.decision.trim().toLowerCase() !== record.verdict.trim().toLowerCase();
+  if (decision === "review" || conflicts || conflictingVerdict || UNSURE.test(reason) || isDanglingReason(reason) ||
+    (decision === "keep" && (defect !== "none" || !physicalCheckIsClear(check) || contradictsKeep)) ||
+    (decision === "reject" && (defect === "none" || (archive && ["theme", "style_mismatch", "people"].includes(defect)) ||
+      /^(?:no (?:visible )?(?:problem|defect|issue)s?(?: found| detected)?|(?:a )?(?:visible |quality )?(?:problem|defect|issue)(?: found| detected)?)\W*$/i.test(reason) || /cannot (?:confirm|verify)|uncertain|unclear whether/i.test(reason)))) {
+    return { decision: "review", inconsistent: conflicts || conflictingVerdict ||
+      (decision === "keep" && (defect !== "none" || contradictsKeep || !physicalCheckIsClear(check))) ||
+      (decision === "reject" && defect === "none"), reason, focus, textIssue, confirmsTextDefect, result: null };
+  }
+  const cullModule = cullModuleById(DEFECT_MODULES[defect]);
+  const result = attachScore(decision === "keep" ? { ...KEPT } : {
+    verdict: "reject", reason: tidy(reason).replace(/[.!?]*$/, "."), namedDefect: defect,
+    defects: cullModule ? [{ id: cullModule.id, title: cullModule.title, reason }] : [],
+  }, record);
+  return { decision, reason, focus, textIssue, confirmsTextDefect, result };
+}
+
+/** One optional crop, with margin; the full frame is always sent alongside it. */
+async function detailCrop(jpeg: Buffer, focus: FocusBox | null): Promise<Buffer | null> {
+  if (!focus) return null;
+  const [y0, x0, y1, x1] = focus;
+  const margin = 50;
+  const left = Math.max(0, x0 - margin) / 1000;
+  const top = Math.max(0, y0 - margin) / 1000;
+  const right = Math.min(1000, x1 + margin) / 1000;
+  const bottom = Math.min(1000, y1 + margin) / 1000;
+  if ((right - left) * (bottom - top) > 0.8) return null;
+  const oriented = await sharp(jpeg).rotate().toBuffer({ resolveWithObject: true });
+  const x = Math.floor(left * oriented.info.width);
+  const y = Math.floor(top * oriented.info.height);
+  const width = Math.min(oriented.info.width - x, Math.ceil((right - left) * oriented.info.width));
+  const height = Math.min(oriented.info.height - y, Math.ceil((bottom - top) * oriented.info.height));
+  if (width < 16 || height < 16) return null;
+  return sharp(oriented.data).extract({ left: x, top: y, width, height })
+    .resize({ width: 1024, height: 1024, fit: "inside", withoutEnlargement: true })
+    .jpeg({ quality: 92 }).toBuffer();
+}
+
 export async function reviewImage(
   jpeg: Buffer,
-  brief: Brief,
+  brief: Brief | null,
   creativeInput?: Parameters<typeof parseCreative>[0],
   _scene?: string,
   signal?: AbortSignal,
+  diagnostic?: (level: "WARN" | "ERROR", message: string) => void,
+  onAccounting?: AccountingObserver,
+  comparison?: LabProfile,
 ): Promise<ReviewResult> {
-  const preview = await nativeQaJpeg(jpeg);
+  if (comparison && !labEnabled()) throw new Error("Developer comparison is disabled.");
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+  let carbonFailures = 0;
+  let preview: Buffer;
+  try {
+    preview = await nativeQaJpeg(jpeg);
+  } catch (error) {
+    diagnostic?.("ERROR", `Image preparation failed: ${error instanceof Error ? error.message : "invalid image"}`);
+    throw new QualityCheckError();
+  }
   const creative: CreativeControls = parseCreative(creativeInput);
-  const baseSubject = categorySubject(brief);
-  const themeEn = coreSubject(brief) || brief.themeEn?.trim() || brief.themeIt?.trim() || baseSubject;
-  const context: ReviewContext = { style: creative.visualStyle };
-  const judgeContext = { baseSubject, themeEn, notes: brief.notes };
-  const user = inspectorUserText({
+  const baseSubject = brief ? categorySubject(brief) : "";
+  const themeEn = brief ? coreSubject(brief) || brief.themeEn?.trim() || brief.themeIt?.trim() || baseSubject : "";
+  const judgeContext = { baseSubject, themeEn, notes: brief?.notes };
+  const user = brief ? inspectorUserText({
     visualStyle: creative.visualStyle,
+    background: creative.background,
     people: creative.people,
     baseSubject,
     themeEn,
     notes: brief.notes,
-  });
-  const content = [
+  }) : "Inspect this individual stock image for visible defects.";
+  const content: Parameters<typeof chatText>[0]["user"] = [
     { type: "text" as const, text: user },
     {
       type: "image_url" as const,
       image_url: { url: `data:image/jpeg;base64,${preview.toString("base64")}`, detail: "high" as const },
     },
   ];
-  const system = holisticInspectorPrompt(creative, judgeContext);
-  const ask = (model: string) =>
-    chatTextFailover({
-      models: [model],
-      system,
-      temperature: 0,
-      maxTokens: 3500,
-      reasoning: { effort: "high", exclude: true },
-      timeoutMs: 90_000,
-      user: content,
-      signal,
-    });
-
-  // Gemini 4 Argon decides. The next model runs only when Argon errors or the reply is cut off.
-  let cut = false;
-  try {
-    for (const model of cullChainFor(creative.people)) {
-      try {
-        const text = await ask(model);
-        if (verdictWasCut(text)) {
-          cut = true;
-          continue;
-        }
-        return settleReview(text, context);
-      } catch (error) {
-        if (isOpenRouterCreditError(error)) throw error;
-        if (error instanceof Error && error.name === "AbortError") throw error;
+  const system = brief ? holisticInspectorPrompt(creative, judgeContext) : [
+    "Inspect the entire individual stock image: anatomy, object geometry, physical support, perspective, reflections, light, text and technical artifacts.",
+    "Photos, illustrations and renders are all valid. Respect intentional stylization. No theme, style, cast, background or series quota is requested.",
+    "Judge the visible structure, not whether you can identify an object. Its edge-on view, optical foreshortening, natural blur, and parts hidden by hands, clothing or the frame do not prove it is malformed or missing a part. Text can naturally be small or blurred.",
+    'Return JSON {"decision":"keep|reject|review","defect":"none|anatomy|faces|animals|floating|integrity|geometry|perspective|light|food|clothes|architecture|vehicles|text|artifacts|framing|other","reason":"short English sentence","focus":null}.',
+    "Keep clean images. Reject only for an observed defect and describe it specifically. Give a tight focus box [y0,x0,y1,x1] in 0..1000 for rejected text, integrity or geometry, or when a localized detail needs review."
+  ].join("\n");
+  let doubt: CompactReview | null = null;
+  let largerFrame: Buffer | null | undefined;
+  let failure = QA_ERROR_REASON;
+  // Visual follow-up is independent of the two technical attempts with the primary judge.
+  while (carbonFailures < (comparison ? 2 : 3)) {
+    const backup = carbonFailures === 2;
+    const judge = backup ? BACKUP_CULL_JUDGE : ACTIVE_CULL_JUDGE;
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    let followup: typeof content = content;
+    const finalPass = backup || doubt !== null;
+    const checkingText = doubt?.textIssue === true;
+    if (finalPass) {
+      const crop = doubt ? await detailCrop(jpeg, doubt.focus).catch(() => null) : null;
+      if (checkingText && !crop && largerFrame === undefined) {
+        largerFrame = await nativeQaJpeg(jpeg, QA_TEXT_EDGE).catch(() => null);
       }
+      const fullFrame = checkingText && !crop && largerFrame
+        ? { type: "image_url" as const, image_url: { url: `data:image/jpeg;base64,${largerFrame.toString("base64")}`, detail: "high" as const } }
+        : content[1];
+      followup = [
+        content[0],
+        fullFrame,
+        { type: "text", text: doubt
+            ? `Verify this possible defect independently: ${doubt.reason}. The first image is the FULL frame.${crop ? " The second image is a magnified detail of that frame. Interpret it in context." : " Recheck the entire scene."} Check for a normal view, occlusion, or natural blur that could explain the feature. Keep the image if the visible feature is normal and there are no other defects. Reject only for a specific visible defect. If this final inspection is still inconclusive, return review.`
+          : "The previous quality-check request failed or returned invalid JSON. Inspect the full image and return the required compact JSON." },
+        ...(checkingText ? [{ type: "text" as const, text: "If the writing is readable, stylized, or naturally blurred by depth of field, keep it unless there is another visible defect. An unfamiliar word, script, or font is not a defect. Reject for text only when you can locate deformed letters, clearly garbled words, or an actual watermark. For a text rejection give the full-frame focus box and text_evidence as deformed_letters, garbled_words, or watermark. If you still cannot tell, use review." }] : []),
+        ...(crop ? [{ type: "image_url" as const, image_url: { url: `data:image/jpeg;base64,${crop.toString("base64")}`, detail: "high" as const } }] : []),
+      ];
     }
-  } catch (error) {
-    if (isOpenRouterCreditError(error)) throw error;
-    if (error instanceof Error && error.name === "AbortError") throw error;
-    return KEPT;
+    try {
+      const text = await chatText({
+        model: comparison?.model ?? judge.model,
+        system: system + (finalPass ? "\nReturn review if the available evidence is still inconclusive." : ""),
+        user: followup, temperature: comparison || !judge.supportsTemperature ? null : 0,
+        requireModelParameters: Boolean(comparison),
+        onAccounting,
+        maxTokens: finalPass ? QA_DETAIL_TOKENS : QA_FIRST_TOKENS,
+        reasoning: judge.supportsReasoning
+          ? { effort: comparison?.effort ?? (finalPass ? "medium" : "low"), exclude: true }
+          : undefined,
+        timeoutMs: QA_ATTEMPT_MS,
+        signal,
+      });
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      const reply = parseCompactReview(text, brief === null);
+      const parsed = reply?.inconsistent ? null : reply;
+      const namedDefect = parsed?.result?.namedDefect;
+      const rejectsText = parsed?.result?.verdict === "reject" && parsed.textIssue;
+      const confirmReject = !finalPass && parsed?.result?.verdict === "reject" &&
+        (rejectsText || (brief === null && (namedDefect === "geometry" || namedDefect === "integrity")));
+      const unconfirmedText = finalPass && rejectsText && (!checkingText || !parsed.confirmsTextDefect);
+      if (finalPass && (parsed?.decision === "review" || unconfirmedText)) {
+        failure = QA_DOUBT_REASON;
+        break;
+      }
+      if (parsed?.result && !confirmReject) return { ...parsed.result, judgeModel: comparison?.model ?? judge.model };
+      if (parsed) doubt = parsed;
+      diagnostic?.("WARN", parsed ? "Checking an uncertain detail." : "Incomplete quality check response.");
+      failure = QA_INVALID_REASON;
+      if (parsed) continue;
+    } catch (error) {
+      if (isOpenRouterCreditError(error)) throw error;
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      failure = (error instanceof Error && /timeout|timed out/i.test(`${error.name} ${error.message}`))
+        ? QA_TIMEOUT_REASON : QA_ERROR_REASON;
+      const status = error instanceof Error ? error.message.match(/\b[45]\d\d\b/)?.[0] : undefined;
+      diagnostic?.("WARN", status ? `${failure} (HTTP ${status})` : failure);
+      // Invalid shared credentials and exhausted credit cannot be repaired by a model switch.
+      if (/\b401\b|unauthorized|invalid.*key/i.test(error instanceof Error ? error.message : "")) break;
+    }
+    if (backup) break;
+    carbonFailures += 1;
+    if (!comparison || carbonFailures < 2) {
+      diagnostic?.("WARN", carbonFailures === 2 ? "Trying the backup quality check." : "Retrying the quality check.");
+    }
   }
-  if (cut) return { verdict: "reject", reason: CUT_VERDICT, defects: [] };
-  return KEPT;
+  diagnostic?.("ERROR", failure);
+  throw new QualityCheckError(failure);
 }

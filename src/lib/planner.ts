@@ -2,14 +2,9 @@ import { apportion } from "./apportion";
 import { constraintSentences } from "./brief";
 import { conceptFromKey, conceptKey, conceptOf, conceptsConflict, type Concept } from "./concepts";
 import {
-  FRESH_FOOD_LINE,
-  ILLUSTRATION_LOCK,
-  RENDER3D_LOCK,
   creativeCamera,
   creativeStyle,
-  foodMustStayFresh,
   graphicComposition,
-  paletteLine,
   peopleClause,
   peopleSafeScene,
   stripPhotoLanguage,
@@ -18,8 +13,10 @@ import {
   type CreativeControls,
 } from "./creative";
 import { getModel, previewRatio } from "./models";
-import { assembleThemeScenes, enforceSubject, scenesForTheme } from "./theme-scenes";
+import { assembleThemeScenes, enforceSubject, sceneFitsTheme, scenesForTheme } from "./theme-scenes";
 import { coreSubject } from "./themes";
+import { peopleAutoFraming, peopleFramingDecks } from "./people-variety";
+import { backgroundClause, resolveBackground } from "./background";
 import type { Brief, PlannedPrompt, Style } from "./types";
 
 export type Axes = {
@@ -28,8 +25,6 @@ export type Axes = {
   framings: string[];
   lights: string[];
 };
-
-const PHOTO_LEAD = "Photorealistic commercial microstock photograph of one coherent scene.";
 
 const DEFAULT_FRAMINGS = [
   "wide environmental framing",
@@ -147,7 +142,8 @@ export function buildPlan(options: {
   const theme = brief.themeEn.trim() || brief.themeIt.trim() || "the subject";
   const lock = coreSubject(brief);
   const bankTheme = lock || theme;
-  const provided = (options.scenes ?? []).map((scene) => (lock ? enforceSubject(scene.trim(), lock) : scene.trim())).filter(Boolean);
+  const provided = (options.scenes ?? []).filter((scene) => sceneFitsTheme(scene, bankTheme))
+    .map((scene) => (lock ? enforceSubject(scene.trim(), lock) : scene.trim())).filter(Boolean);
   const needed = options.safetyCap;
   const scenes =
     !options.directText && provided.length >= needed && needed > 0
@@ -181,6 +177,7 @@ export function buildPlan(options: {
   );
 
   const plan: PlannedPrompt[] = [];
+  const peopleDecks = peopleFramingDecks();
   const startIndex = Math.max(0, Math.floor(options.startIndex ?? 0));
   const total = options.directText
     ? options.safetyCap
@@ -202,41 +199,36 @@ export function buildPlan(options: {
     const scene = illustrated && !options.directText ? stripPhotoLanguage(safeScene) : safeScene;
     const subjectBlob = `${bankTheme} ${brief.notes.join(" ")} ${options.directText ?? ""} ${scene}`;
     const shot = creative ? creativeCamera(creative, index, subjectBlob) : null;
-    const framing = shot ? shot.framing : pick(DEFAULT_FRAMINGS, index);
+    const peopleShot = creative ? peopleAutoFraming(scene, creative, index, peopleDecks) : null;
+    const framing = peopleShot?.framing ?? (shot ? shot.framing : pick(DEFAULT_FRAMINGS, index));
     const light = shot ? shot.light : pick(DEFAULT_LIGHTS, index);
-    const lead = creative ? styleLead(creative.visualStyle) : style === "photo" ? PHOTO_LEAD : styleLead(style);
-    const body = scene.toLowerCase().includes(bankTheme.toLowerCase())
-      ? scene
-      : `${scene}. This is a coherent ${bankTheme} scene`;
+    const lead = styleLead(creative?.visualStyle ?? style);
+    const body = scene;
+    const background = resolveBackground(creative?.background ?? "scene", scene, theme, Math.random, Boolean(options.directText) || brief.notes.length > 0);
+    const backdrop = backgroundClause(background);
     const constraints = constraintSentences(brief, choice.crop, choice.requested);
     const direction = brief.notes.map((note) => note.trim()).filter(Boolean).join(" ");
     const directionLine =
-      direction && direction.toLowerCase() !== bankTheme.toLowerCase() && !body.toLowerCase().includes(direction.toLowerCase())
-        ? ` Direction: ${direction}.`
+      !options.directText && direction && direction.toLowerCase() !== bankTheme.toLowerCase() && !body.toLowerCase().includes(direction.toLowerCase())
+        ? direction
         : "";
-    const fresh = foodMustStayFresh(subjectBlob) ? ` ${FRESH_FOOD_LINE}.` : "";
-    const styleLock = (creative?.visualStyle ?? style) === "render3d" ? RENDER3D_LOCK : ILLUSTRATION_LOCK;
-    const peopleLine = creative ? `${peopleClause(creative.people)} ${copyClause(creative.copySpace)}` : "";
-    const variable = illustrated
-      ? [
-          options.directText ? `${options.directText.trim().replace(/[.]+$/g, "")}.` : "",
-          styleLock,
-          options.directText ? "" : `${body}.`,
-          `Composition: ${creative ? graphicComposition(creative, index) : framing}.`,
-          paletteLine(creative?.visualStyle ?? style, creative?.lighting ?? "auto"),
-          `${constraints}${directionLine}`,
-          peopleLine,
-          fresh,
-          styleLock,
-        ]
-          .join(" ")
-          .replace(/\s+/g, " ")
-          .trim()
-      : options.directText
-        ? `${options.directText.trim().replace(/[.]+$/g, "")}. ${lead} Camera: ${framing}. Light: ${light}. ${constraints}${directionLine} ${peopleLine}${fresh}`.replace(/\s+/g, " ").trim()
-        : creative
-          ? `${lead} ${body}. Camera: ${framing}. Light: ${light}. ${constraints}${directionLine} ${peopleLine}${fresh}`.replace(/\s+/g, " ").trim()
-          : `${lead} ${body}. ${framing}, ${light}. Keep people fully inside the frame unless this is a deliberate close-up of the work.${fresh}`;
+    const composition = illustrated
+      ? creative ? graphicComposition(creative, index) : framing.replace(/framing/g, "composition")
+      : peopleShot?.alreadyInScene ? "" : framing;
+    const color = creative?.lighting && creative.lighting !== "auto"
+      ? ({ golden: "Warm golden palette.", neon: "Neon accents.", dramatic: "Bold color contrast.", soft: "Soft colors.", studio: "Clean studio shading." })[creative.lighting]
+      : "";
+    const variable = [
+      ...(options.directText ? [body, lead] : [lead, body]),
+      composition,
+      background === "white" ? illustrated ? "Even, flat studio lighting" : "Even, shadowless studio lighting" : illustrated ? color : light,
+      (background === "white" || background === "black") && !/\bcutout\b/i.test(scene) ? "Cutout subject" : "",
+      backdrop && !(background === "white" ? /\bwhite(?:,? shadowless)? background\b/i : /\bblack background\b/i).test(scene) ? backdrop : "",
+      constraints,
+      directionLine,
+      creative ? peopleClause(creative.people) : "",
+      creative && !brief.centralCopyspace ? copyClause(creative.copySpace) : "",
+    ].filter(Boolean).map((part) => `${part.trim().replace(/[.]+$/g, "")}.`).join(" ").replace(/\s+/g, " ").trim();
     plan.push({
       index,
       style,
@@ -244,7 +236,8 @@ export function buildPlan(options: {
       generateRatio: choice.generated,
       crop: choice.crop,
       far: choice.far,
-      prompt: options.directText || creative ? variable : `${variable} ${constraints}`,
+      prompt: variable,
+      background,
       conceptKey: conceptKey(conceptOf(body, [bankTheme])),
       variety,
       framing,

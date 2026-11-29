@@ -1,3 +1,5 @@
+import Image from "next/image";
+
 export function BrandLockup({ size = "header" }: { size?: "header" | "login" }) {
   const login = size === "login";
   return (
@@ -10,7 +12,7 @@ export function BrandLockup({ size = "header" }: { size?: "header" | "login" }) 
       </span>
       <span className="inline-flex items-center gap-1.5 text-[13px] leading-none text-[#6b7fa8]">
         <span>by</span>
-        <img src="/photokeyworder-logo.png" alt="PhotoKeyworder" className="h-[18px] w-auto" />
+        <Image src="/photokeyworder-logo.png" alt="PhotoKeyworder" width={156} height={40} unoptimized className="h-[18px] w-auto" />
       </span>
     </div>
   );

@@ -1,9 +1,12 @@
+import { stockPeoplePoseKey } from "./people-variety";
+
 /** Concept identity for one lot. Angle, light, and rewording do not make a new concept. */
 
 export type Concept = {
   gestures: string[];
   objects: string[];
   tokens: string[];
+  peoplePose?: string;
 };
 
 const GESTURES: { id: string; words: string[] }[] = [
@@ -427,6 +430,7 @@ function lookup(index: Map<string, string>, token: string): string | undefined {
 }
 
 export function conceptOf(text: string, ignore: readonly string[] = []): Concept {
+  const peoplePose = stockPeoplePoseKey(text);
   const ignored = new Set(ignore.flatMap((item) => tokenize(item)));
   const gestures = new Set<string>();
   const objects = new Set<string>();
@@ -451,11 +455,12 @@ export function conceptOf(text: string, ignore: readonly string[] = []): Concept
     gestures: [...gestures].sort(),
     objects: [...objects].sort(),
     tokens: uniqueTokens,
+    ...(peoplePose ? { peoplePose } : {}),
   };
 }
 
 export function conceptKey(concept: Concept): string {
-  return `g:${concept.gestures.join(",")}|o:${concept.objects.join(",")}|t:${concept.tokens.join(",")}`;
+  return `g:${concept.gestures.join(",")}|o:${concept.objects.join(",")}|t:${concept.tokens.join(",")}${concept.peoplePose ? `|p:${concept.peoplePose}` : ""}`;
 }
 
 export function conceptFromKey(key: string): Concept {
@@ -465,6 +470,7 @@ export function conceptFromKey(key: string): Concept {
     gestures: read("g"),
     objects: read("o"),
     tokens: read("t"),
+    ...(read("p")[0] ? { peoplePose: read("p")[0] } : {}),
   };
 }
 
@@ -477,9 +483,11 @@ function bare(concept: Concept): boolean {
  * Above 0, only a near-duplicate conflicts: two empty scenes, the same gesture
  * plus a shared object, two shared object families, or two shared content words
  * after the theme has been removed. One shared word is not enough.
+ * Distinct explicit human poses are kept as useful stock variations.
  */
 export function conceptsConflict(left: Concept, right: Concept, variety: number): boolean {
   if (!(variety > 0)) return false;
+  if (left.peoplePose && right.peoplePose && left.peoplePose !== right.peoplePose) return false;
   if (bare(left) && bare(right)) return true;
   const sharedObjects = left.objects.filter((object) => right.objects.includes(object));
   const sharedGesture = left.gestures.some((gesture) => right.gestures.includes(gesture));

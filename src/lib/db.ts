@@ -1,10 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
+import { parseBackground } from "./background";
 import { DatabaseSync } from "node:sqlite";
-import { CLEAR_KEEP_REASON, isParserMiss } from "./cull-reason";
-import { isMidjourneyModel, normalizeMidjourneySettings, type MidjourneySettings } from "./midjourney";
-import { getModel } from "./models";
+import { QA_ERROR_REASON, isUnjudgedReason } from "./cull-reason";
+import { appendBatchLog } from "./batch-log";
+import { parseKeywordingOptions, type KeywordingOptions } from "./keywording-options";
+import { isMidjourneyModel, midjourneySignInRequired, MJ_VERIFICATION_REQUIRED, normalizeMidjourneySettings, readMidjourneySettings, type MidjourneySettings } from "./midjourney";
+import { getCullJudge, resolveCullJudgeId, getModel, MIDJOURNEY_MODEL_ID } from "./models";
 import { currentUpscale } from "./upscale-progress";
+import { OPENROUTER_CREDIT_MESSAGE, STOPPED_QA_REASON } from "./user-messages";
+import type { ReviewResult } from "./qa";
 import type {
   Brief,
   CullDefect,
@@ -32,7 +37,9 @@ export type JobRow = {
   error: string | null;
   keyword_status: KeywordStatus;
   keyword_error: string | null;
+  keyword_wait_connection: string | null;
   keyword_credits: number | null;
+  keywording_json: string | null;
   simulation: number;
   plan_json: string;
   long_side: number;
@@ -43,10 +50,16 @@ export type JobRow = {
   framing: string;
   people: string;
   copy_space: string;
+  background: string;
   output_folder: string | null;
   upscale_enabled: number;
   culling_mode: string;
+  cull_saved_only: number;
+  cull_return_status?: string;
+  judge_model: string | null;
+  lab_sample: number;
   pipeline_stage: string;
+  generation_activity: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -61,6 +74,7 @@ type ImageRow = {
   generate_ratio: string;
   cropped: number;
   file_rel: string | null;
+  mj_review_json: string | null;
   verdict: Verdict;
   verdict_source: "qa" | "override" | "generation" | "pending";
   reason: string;
@@ -68,9 +82,11 @@ type ImageRow = {
   title: string | null;
   description: string | null;
   keywords_json: string | null;
+  pending_keyword_json: string | null;
   agency_rel: string | null;
   upscale_status: string | null;
   export_path: string | null;
+  preview_path: string | null;
   created_at: string;
 };
 
@@ -131,6 +147,10 @@ function openDatabase(): DatabaseSync {
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS images_job ON images(job_id, slot_index);
+    CREATE TABLE IF NOT EXISTS mj_pending_jobs (
+      job_id TEXT NOT NULL, slot_index INTEGER NOT NULL, remote_id TEXT NOT NULL,
+      PRIMARY KEY (job_id, slot_index)
+    );
   `);
   const columns = db.prepare("PRAGMA table_info(jobs)").all() as { name: string }[];
   if (!columns.some((column) => column.name === "long_side")) {
@@ -145,10 +165,18 @@ function openDatabase(): DatabaseSync {
     ["framing", "TEXT NOT NULL DEFAULT 'auto'"],
     ["people", "TEXT NOT NULL DEFAULT 'auto'"],
     ["copy_space", "TEXT NOT NULL DEFAULT 'auto'"],
+    ["background", "TEXT NOT NULL DEFAULT 'scene'"],
     ["output_folder", "TEXT"],
     ["upscale_enabled", "INTEGER NOT NULL DEFAULT 1"],
     ["culling_mode", "TEXT NOT NULL DEFAULT 'auto'"],
+    ["keywording_json", "TEXT"],
+    ["keyword_wait_connection", "TEXT"],
+    ["cull_return_status", "TEXT"],
+    ["cull_saved_only", "INTEGER NOT NULL DEFAULT 0"],
+    ["judge_model", "TEXT"],
+    ["lab_sample", "INTEGER NOT NULL DEFAULT 0"],
     ["pipeline_stage", "TEXT NOT NULL DEFAULT 'generate'"],
+    ["generation_activity", "TEXT"],
     ["mj_json", "TEXT"],
   ];
   const freshColumns = db.prepare("PRAGMA table_info(jobs)").all() as { name: string }[];
@@ -158,6 +186,12 @@ function openDatabase(): DatabaseSync {
     }
   }
   const imageColumns = db.prepare("PRAGMA table_info(images)").all() as { name: string }[];
+  if (!imageColumns.some((column) => column.name === "pending_keyword_json")) {
+    db.exec("ALTER TABLE images ADD COLUMN pending_keyword_json TEXT");
+  }
+  if (!imageColumns.some((column) => column.name === "mj_review_json")) {
+    db.exec("ALTER TABLE images ADD COLUMN mj_review_json TEXT");
+  }
   if (!imageColumns.some((column) => column.name === "agency_rel")) {
     db.exec("ALTER TABLE images ADD COLUMN agency_rel TEXT");
   }
@@ -169,6 +203,9 @@ function openDatabase(): DatabaseSync {
   }
   if (!imageColumns.some((column) => column.name === "export_path")) {
     db.exec("ALTER TABLE images ADD COLUMN export_path TEXT");
+  }
+  if (!imageColumns.some((column) => column.name === "preview_path")) {
+    db.exec("ALTER TABLE images ADD COLUMN preview_path TEXT");
   }
   return db;
 }
@@ -209,9 +246,13 @@ export function createJob(input: {
   framing?: string;
   people?: string;
   copySpace?: string;
+  background?: string;
   outputFolder?: string | null;
   upscaleEnabled?: boolean;
   cullingMode?: string;
+  keywording?: KeywordingOptions;
+  judgeModel?: string;
+  labSample?: boolean;
   midjourney?: MidjourneySettings | null;
 }): void {
   const stamp = now();
@@ -220,9 +261,9 @@ export function createJob(input: {
       `INSERT INTO jobs (
         id, order_text, target_count, brief_json, model_id, auto_keyword, safety_cap,
         status, kept_count, attempt_count, keyword_status, simulation, plan_json,
-        long_side, generation_lanes, mj_json, visual_style, lighting, framing, people, copy_space,
-        output_folder, upscale_enabled, culling_mode, pipeline_stage, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, 'off', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'generate', ?, ?)`,
+        long_side, generation_lanes, mj_json, visual_style, lighting, framing, people, copy_space, background,
+        output_folder, upscale_enabled, culling_mode, judge_model, keywording_json, lab_sample, pipeline_stage, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, 'off', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'generate', ?, ?)`,
     )
     .run(
       input.id,
@@ -242,12 +283,20 @@ export function createJob(input: {
       input.framing || "auto",
       input.people || "auto",
       input.copySpace || "auto",
+      parseBackground(input.background, "scene"),
       input.outputFolder ?? null,
       input.upscaleEnabled === false ? 0 : 1,
       input.cullingMode === "manual" ? "manual" : "auto",
+      resolveCullJudgeId(input.judgeModel),
+      input.keywording ? JSON.stringify(input.keywording) : null,
+      input.labSample ? 1 : 0,
       stamp,
       stamp,
     );
+  const row = getJobRow(input.id);
+  const judge = getCullJudge(row?.judge_model);
+  if (row) appendBatchLog(row, input.cullingMode === "manual" ? "WARN" : "INFO",
+    `Batch started: model=${row.model_id}; culling=${row.culling_mode}; target=${row.target_count}; safetyCap=${row.safety_cap}; parallelLimit=${row.generation_lanes}; upscale=${row.upscale_enabled !== 0}; ${row.culling_mode === "manual" ? "AI judge DISABLED; generated images are not judged." : `AI judge enabled (${judge?.label}; model=${row.judge_model}).`}`);
 }
 
 export function getJobRow(id: string): JobRow | undefined {
@@ -256,13 +305,140 @@ export function getJobRow(id: string): JobRow | undefined {
     | undefined;
 }
 
+export function setGenerationActivity(id: string, activity: NonNullable<JobView["generationActivity"]>): void {
+  getDb().prepare("UPDATE jobs SET generation_activity = ?, updated_at = ? WHERE id = ?").run(activity, now(), id);
+}
+
 export function listRunningJobIds(): string[] {
   const rows = getDb()
     .prepare(
-      `SELECT id FROM jobs WHERE status = 'running' OR keyword_status = 'running' ORDER BY created_at`,
+      `SELECT id FROM jobs WHERE status = 'running' OR keyword_status = 'running'
+       OR pipeline_stage IN ('keyword', 'export') ORDER BY created_at`,
     )
     .all() as { id: string }[];
   return rows.map((row) => row.id);
+}
+
+export function keywordJobsToReconnect(connectionId: string): string[] {
+  const rows = getDb().prepare(`SELECT id FROM jobs WHERE keyword_status = 'awaiting_connection'
+    AND keyword_wait_connection IS NOT ? AND lab_sample = 0 ORDER BY created_at`).all(connectionId) as { id: string }[];
+  return rows.map((row) => row.id);
+}
+
+export function exportedKeywordsInFolder(folder: string) {
+  const root = path.resolve(folder);
+  const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+  const rows = getDb().prepare(`SELECT export_path, title, description, keywords_json FROM images
+    WHERE verdict = 'keep' AND title <> '' AND keywords_json IS NOT NULL
+      AND substr(export_path, 1, length(?)) = ? COLLATE NOCASE
+    ORDER BY job_id, slot_index, created_at`).all(prefix, prefix) as {
+    export_path: string; title: string; description: string | null; keywords_json: string;
+  }[];
+  return rows.flatMap(row => {
+    if (path.relative(root, path.dirname(row.export_path)) || !fs.existsSync(row.export_path)) return [];
+    const keywords = JSON.parse(row.keywords_json) as string[];
+    return keywords.length ? [{ filename: path.basename(row.export_path), title: row.title,
+      description: row.description ?? row.title, keywords }] : [];
+  });
+}
+
+/** Older versions recorded auth failures as ordinary delivery errors. Only adopt those after sign-in. */
+export function recognizeLegacyKeywordPauses(): void {
+  getDb().prepare(`UPDATE jobs SET keyword_status = 'awaiting_connection', keyword_wait_connection = NULL
+    WHERE lab_sample = 0 AND keyword_status IN ('partial','failed','missing_token')
+    AND keyword_error IN ('The PhotoKeyworder API key is missing.',
+      'Your PhotoKeyworder connection was revoked. Connect your account again.',
+      'PhotoKeyworder API key is not valid. Check the key at photokeyworder.ai.')
+    AND EXISTS (SELECT 1 FROM images WHERE job_id = jobs.id AND verdict = 'keep'
+      AND file_rel IS NOT NULL AND (title IS NULL OR title = '' OR keywords_json IS NULL OR keywords_json = '[]'))`).run();
+}
+
+export function midjourneyGenerationActive(): boolean {
+  return Boolean(getDb().prepare(`SELECT 1 FROM jobs WHERE model_id = ? AND status = 'running'
+    AND pipeline_stage = 'generate' AND cull_saved_only = 0 AND simulation = 0 LIMIT 1`).get(MIDJOURNEY_MODEL_ID));
+}
+
+export function isCreditPaused(row: JobRow): boolean {
+  return !row.lab_sample && !row.simulation && (row.status === "paused" || row.status === "failed") && row.error === OPENROUTER_CREDIT_MESSAGE;
+}
+
+/** Requeue only local images that lost their verdict when the credit ran out. */
+export function canResumeStopped(row: JobRow): boolean {
+  return !row.lab_sample && !row.simulation && (row.status === "stopped" ||
+    (row.status === "failed" && row.pipeline_stage === "generate" &&
+      (isUnjudgedReason(row.error) || (isMidjourneyModel(row.model_id) &&
+        (midjourneySignInRequired(row.error) || row.error === MJ_VERIFICATION_REQUIRED)))));
+}
+
+export function canJudgeSaved(row: JobRow): boolean {
+  return !row.lab_sample && !row.simulation && ["stopped", "failed", "done"].includes(row.status) && !isCreditPaused(row);
+}
+
+const savedCullingCandidates = `job_id = ? AND file_rel IS NOT NULL AND export_path IS NULL AND (
+  verdict = 'pending'
+  OR (verdict_source = 'qa' AND verdict = 'error')
+  OR (verdict = 'keep' AND (verdict_source = 'generation' OR reason = 'Manual review') AND verdict_source <> 'override')
+)`;
+
+function candidatesFor(row: JobRow): string {
+  return row.status === "stopped" ? savedCullingCandidates : savedCullingCandidates + " AND verdict='error' AND verdict_source='qa'";
+}
+
+export function hasSavedCullingCandidates(id: string): boolean {
+  const row = getJobRow(id);
+  return Boolean(row && getDb().prepare(`SELECT 1 FROM images WHERE ${candidatesFor(row)} LIMIT 1`).get(id));
+}
+
+/** Resume a stopped run or queue a separate culling pass over local images. */
+export function restartBatch(id: string, judgeSaved: boolean): boolean {
+  const row = getJobRow(id);
+  if (!row || (judgeSaved ? !canJudgeSaved(row) : !canResumeStopped(row) && !isCreditPaused(row))) return false;
+  const creditPaused = isCreditPaused(row);
+  const cullOnly = judgeSaved || (creditPaused && row.cull_saved_only === 1);
+  const db = getDb();
+  db.exec("BEGIN");
+  try {
+    if (judgeSaved) {
+      const changed = db.prepare(`UPDATE images SET verdict='pending', verdict_source='pending', reason='Judging QA...', cull_json=NULL
+        WHERE ${candidatesFor(row)}`).run(id);
+      if (!changed.changes) { db.exec("ROLLBACK"); return false; }
+    } else if (creditPaused || row.culling_mode !== "manual" || row.status === "failed") {
+      db.prepare(`UPDATE images SET verdict='pending', verdict_source='pending', reason='Judging QA...'
+        WHERE job_id=? AND file_rel IS NOT NULL AND export_path IS NULL AND verdict_source='qa'
+        AND (verdict='error' OR (verdict='reject' AND reason IN (?,?)))`)
+        .run(id, OPENROUTER_CREDIT_MESSAGE, STOPPED_QA_REASON);
+    }
+    if (judgeSaved) db.prepare("UPDATE jobs SET cull_return_status=? WHERE id=?").run(row.status, id);
+    const changed = db.prepare(`UPDATE jobs SET status='running', error=NULL, cull_saved_only=?,
+      pipeline_stage='generate', generation_activity=NULL,
+      kept_count=(SELECT COUNT(*) FROM images WHERE job_id=? AND verdict='keep'), updated_at=?
+      WHERE id=? AND status=?`).run(Number(cullOnly), id, now(), id, row.status);
+    if (!changed.changes) { db.exec("ROLLBACK"); return false; }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  appendBatchLog(row, "INFO", judgeSaved ? "Started culling saved images." : "Batch resumed.");
+  return true;
+}
+
+export function rememberMidjourneyJob(jobId: string, slotIndex: number, remoteId: string): void {
+  getDb().prepare("INSERT INTO mj_pending_jobs(job_id,slot_index,remote_id) VALUES (?,?,?)").run(jobId, slotIndex, remoteId);
+}
+
+export function listPendingMidjourneyJobs(jobId: string): { slot_index: number; remote_id: string }[] {
+  return getDb().prepare("SELECT slot_index,remote_id FROM mj_pending_jobs WHERE job_id=? ORDER BY slot_index")
+    .all(jobId) as { slot_index: number; remote_id: string }[];
+}
+
+export function finishMidjourneyDownload(jobId: string, slotIndex: number): void {
+  getDb().prepare("DELETE FROM mj_pending_jobs WHERE job_id=? AND slot_index=?").run(jobId, slotIndex);
+}
+
+export function saveMidjourneyReview(imageId: string, review: ReviewResult): void {
+  getDb().prepare("UPDATE images SET mj_review_json=? WHERE id=? AND verdict='pending'")
+    .run(JSON.stringify(review), imageId);
 }
 
 export function updateJob(
@@ -274,6 +450,7 @@ export function updateJob(
     error: string | null;
     keywordStatus: KeywordStatus;
     keywordError: string | null;
+    keywordWaitConnection: string | null;
     keywordCredits: number | null;
     pipelineStage: "generate" | "keyword" | "export" | "done";
   }>,
@@ -284,7 +461,7 @@ export function updateJob(
     .prepare(
       `UPDATE jobs SET
         status = ?, kept_count = ?, attempt_count = ?, error = ?,
-        keyword_status = ?, keyword_error = ?, keyword_credits = ?, pipeline_stage = ?, updated_at = ?
+        keyword_status = ?, keyword_error = ?, keyword_wait_connection = ?, keyword_credits = ?, pipeline_stage = ?, updated_at = ?
       WHERE id = ?`,
     )
     .run(
@@ -294,6 +471,7 @@ export function updateJob(
       patch.error === undefined ? current.error : patch.error,
       patch.keywordStatus ?? current.keyword_status,
       patch.keywordError === undefined ? current.keyword_error : patch.keywordError,
+      patch.keywordWaitConnection === undefined ? current.keyword_wait_connection : patch.keywordWaitConnection,
       patch.keywordCredits === undefined
         ? current.keyword_credits
         : patch.keywordCredits,
@@ -301,6 +479,15 @@ export function updateJob(
       now(),
       id,
     );
+  for (const [label, value, previous] of [
+    ["Batch error", patch.error, current.error],
+    ["Delivery error", patch.keywordError, current.keyword_error],
+  ]) {
+    if (value && value !== previous) appendBatchLog(current, "ERROR", `${label}: ${value}`);
+  }
+  if ((patch.pipelineStage && patch.pipelineStage !== current.pipeline_stage) || (patch.status && patch.status !== current.status)) {
+    appendBatchLog(current, "INFO", `State: ${patch.status ?? current.status}; stage=${patch.pipelineStage ?? current.pipeline_stage}; kept=${patch.keptCount ?? current.kept_count}; generated=${patch.attemptCount ?? current.attempt_count}`);
+  }
 }
 
 export function readPlan(row: JobRow): PlannedPrompt[] {
@@ -317,6 +504,17 @@ export function readBrief(row: JobRow): Brief {
   return JSON.parse(row.brief_json) as Brief;
 }
 
+/** Older batches capture their compatible settings the first time they need metadata. */
+export function keywordingForJob(row: JobRow, legacy: () => KeywordingOptions): KeywordingOptions {
+  if (row.keywording_json) return parseKeywordingOptions(JSON.parse(row.keywording_json));
+  const options = legacy();
+  const saved = getDb().prepare("UPDATE jobs SET keywording_json = ? WHERE id = ? AND keywording_json IS NULL")
+    .run(JSON.stringify(options), row.id);
+  if (saved.changes) return options;
+  const stored = getJobRow(row.id)?.keywording_json;
+  return stored ? parseKeywordingOptions(JSON.parse(stored)) : options;
+}
+
 export function insertImage(input: {
   id: string;
   jobId: string;
@@ -327,11 +525,15 @@ export function insertImage(input: {
   generateRatio: string;
   cropped: boolean;
   fileRel: string | null;
+  previewPath?: string | null;
   verdict: Verdict;
   verdictSource: "qa" | "override" | "generation" | "pending";
   reason: string;
   cullDefects?: CullDefect[];
 }): void {
+  if (input.verdict === "keep" && input.verdictSource === "qa" && isUnjudgedReason(input.reason)) {
+    input = { ...input, verdict: "error" };
+  }
   const db = getDb();
   db.exec("BEGIN");
   try {
@@ -365,6 +567,10 @@ export function insertImage(input: {
     db.exec("ROLLBACK");
     throw error;
   }
+  if (input.previewPath) db.prepare("UPDATE images SET preview_path = ? WHERE id = ?").run(input.previewPath, input.id);
+  const job = getJobRow(input.jobId);
+  if (job) appendBatchLog(job, input.verdict === "error" ? "ERROR" : "INFO",
+    `Image ${input.id}: ${input.verdict}; source=${input.verdictSource}; ${input.reason}`);
 }
 
 function readCullDefects(raw: string | null | undefined): CullDefect[] {
@@ -395,16 +601,18 @@ function imageFromRow(row: ImageRow): JobImage {
     generateRatio: row.generate_ratio,
     cropped: row.cropped === 1,
     verdict: row.verdict,
-    verdictSource: row.verdict_source,
+    verdictSource: row.verdict_source === "qa" && row.reason === "Manual review" ? "generation" : row.verdict_source,
     reason: row.reason,
     cullDefects: readCullDefects(row.cull_json),
     title: row.title,
+    metadataWritePending: row.pending_keyword_json != null,
     description: row.description,
     keywords: row.keywords_json
       ? (JSON.parse(row.keywords_json) as string[])
       : null,
     agencyReady: agencyFileReady(row.agency_rel),
     exportPath: row.export_path ?? null,
+    previewPath: row.preview_path ?? null,
     upscaleStatus:
       row.upscale_status === "done" || row.upscale_status === "skipped" || row.upscale_status === "failed"
         ? row.upscale_status
@@ -415,7 +623,8 @@ function imageFromRow(row: ImageRow): JobImage {
 function agencyFileReady(agencyRel: string | null | undefined): boolean {
   if (!agencyRel) return false;
   try {
-    return fs.existsSync(absoluteImagePath(agencyRel));
+    // Generated JPEGs are runtime data, not files to include in the server bundle.
+    return fs.existsSync(/* turbopackIgnore: true */ absoluteImagePath(agencyRel));
   } catch {
     return false;
   }
@@ -435,7 +644,8 @@ export function getImageRow(id: string): ImageRow | undefined {
 }
 
 export function absoluteImagePath(fileRel: string): string {
-  const root = path.resolve(dataDir());
+  // The desktop shell chooses this data directory at runtime.
+  const root = path.resolve(/* turbopackIgnore: true */ dataDir());
   const absolute = path.resolve(root, fileRel);
   if (!absolute.startsWith(root + path.sep)) {
     throw new Error("Invalid image path");
@@ -443,32 +653,30 @@ export function absoluteImagePath(fileRel: string): string {
   return absolute;
 }
 
-/** A stored parser miss is not a defect. Turn it into a keep before anyone reads it. */
+/** Legacy technical failures are unjudged, even if an older version saved Keep. */
 export function healParserMisses(jobId: string): number {
   const rows = getDb()
-    .prepare("SELECT id, reason FROM images WHERE job_id = ? AND verdict = 'reject'")
+    .prepare("SELECT id, reason FROM images WHERE job_id = ? AND verdict IN ('reject', 'keep') AND verdict_source = 'qa'")
     .all(jobId) as { id: string; reason: string | null }[];
-  const ids = rows.filter((row) => isParserMiss(row.reason)).map((row) => row.id);
+  const ids = rows.filter((row) => isUnjudgedReason(row.reason)).map((row) => row.id);
   if (ids.length === 0) return 0;
   const db = getDb();
   db.exec("BEGIN");
   try {
     const update = db.prepare(
-      "UPDATE images SET verdict = 'keep', reason = ?, cull_json = NULL WHERE id = ? AND verdict = 'reject'",
+      "UPDATE images SET verdict = 'error', verdict_source = 'qa', reason = ?, cull_json = NULL, mj_review_json = NULL WHERE id = ? AND verdict IN ('reject', 'keep')",
     );
     let changed = 0;
     for (const id of ids) {
-      const result = update.run(CLEAR_KEEP_REASON, id);
+      const result = update.run(QA_ERROR_REASON, id);
       changed += Number(result.changes);
     }
     if (changed > 0) {
-      db.prepare("UPDATE jobs SET kept_count = kept_count + ?, updated_at = ? WHERE id = ?").run(
-        changed,
-        now(),
-        jobId,
-      );
+      db.prepare("UPDATE jobs SET kept_count = (SELECT COUNT(*) FROM images WHERE job_id = ? AND verdict = 'keep'), updated_at = ? WHERE id = ?").run(jobId, now(), jobId);
     }
     db.exec("COMMIT");
+    const job = getJobRow(jobId);
+    if (job) appendBatchLog(job, "WARN", `${changed} legacy technical verdicts marked Not judged.`);
     return changed;
   } catch (error) {
     db.exec("ROLLBACK");
@@ -487,9 +695,10 @@ export function toJobView(row: JobRow): JobView {
     brief: readBrief(fresh),
     modelId: fresh.model_id,
     modelName: model?.name ?? fresh.model_id,
+    midjourney: isMidjourneyModel(fresh.model_id) ? readMidjourneySettings(fresh.mj_json) : undefined,
     autoKeyword: fresh.auto_keyword === 1,
     safetyCap: fresh.safety_cap,
-    status: fresh.status,
+    status: isCreditPaused(fresh) ? "paused" : fresh.status,
     keptCount: fresh.kept_count,
     attemptCount: fresh.attempt_count,
     error: fresh.error,
@@ -503,13 +712,20 @@ export function toJobView(row: JobRow): JobView {
     framing: fresh.framing || "auto",
     people: fresh.people || "auto",
     copySpace: fresh.copy_space || "auto",
+    background: fresh.background || "scene",
     outputFolder: fresh.output_folder ?? null,
     upscaleEnabled: fresh.upscale_enabled !== 0,
     cullingMode: fresh.culling_mode === "manual" ? "manual" : "auto",
+    cullSavedOnly: fresh.cull_saved_only === 1,
+    canResume: canResumeStopped(fresh),
+    canJudgeSaved: canJudgeSaved(fresh) && hasSavedCullingCandidates(fresh.id),
+    labSample: fresh.lab_sample !== 0,
     pipelineStage:
       fresh.pipeline_stage === "keyword" || fresh.pipeline_stage === "export" || fresh.pipeline_stage === "done"
         ? fresh.pipeline_stage
         : "generate",
+    generationActivity: ["waiting", "downloading", "saving", "unavailable"].includes(fresh.generation_activity || "")
+      ? fresh.generation_activity as JobView["generationActivity"] : null,
     createdAt: fresh.created_at,
     updatedAt: fresh.updated_at,
     images: listImages(fresh.id),
@@ -517,10 +733,10 @@ export function toJobView(row: JobRow): JobView {
   };
 }
 
-export function listJobSummaries(limit = 12): JobSummary[] {
+export function listJobSummaries(limit = 12, samplesOnly = false): JobSummary[] {
   const rows = getDb()
-    .prepare("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?")
-    .all(limit) as JobRow[];
+    .prepare("SELECT * FROM jobs WHERE lab_sample=? ORDER BY created_at DESC LIMIT ?")
+    .all(samplesOnly ? 1 : 0, limit) as JobRow[];
   return rows.map((row) => {
     healParserMisses(row.id);
     const fresh = getJobRow(row.id) ?? row;
@@ -530,7 +746,7 @@ export function listJobSummaries(limit = 12): JobSummary[] {
       orderText: fresh.order_text,
       targetCount: fresh.target_count,
       modelName: model?.name ?? fresh.model_id,
-      status: fresh.status,
+      status: isCreditPaused(fresh) ? "paused" : fresh.status,
       keptCount: fresh.kept_count,
       attemptCount: row.attempt_count,
       safetyCap: row.safety_cap,
@@ -544,14 +760,14 @@ export function listJobSummaries(limit = 12): JobSummary[] {
 }
 
 function previewImageId(jobId: string): string | null {
-  const row = getDb()
+  const rows = getDb()
     .prepare(
-      `SELECT id FROM images
-       WHERE job_id = ? AND verdict = 'keep' AND file_rel IS NOT NULL
-       ORDER BY slot_index LIMIT 1`,
+      `SELECT id, file_rel FROM images
+       WHERE job_id = ? AND file_rel IS NOT NULL
+       ORDER BY CASE verdict WHEN 'keep' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END, slot_index, created_at`,
     )
-    .get(jobId) as { id: string } | undefined;
-  return row?.id ?? null;
+    .all(jobId) as { id: string; file_rel: string }[];
+  return rows.find((row) => agencyFileReady(row.file_rel))?.id ?? null;
 }
 
 export function setJobUpscaleEnabled(id: string, enabled: boolean): void {
@@ -566,7 +782,8 @@ export function setImageVerdict(
 ): JobView | null {
   const row = getImageRow(imageId);
   if (!row || !row.file_rel) return null;
-  if (row.verdict !== "keep" && row.verdict !== "reject") return null;
+  if (row.verdict !== "keep" && row.verdict !== "reject" &&
+      !(row.verdict === "error" && row.verdict_source === "qa" && agencyFileReady(row.file_rel))) return null;
   if (row.verdict === verdict) {
     const job = getJobRow(row.job_id);
     return job ? toJobView(job) : null;
@@ -593,13 +810,21 @@ export function setImageVerdict(
   return job ? toJobView(job) : null;
 }
 
+type ImageKeywords = { title: string; description: string; keywords: string[] };
+
+export function stageImageKeywords(imageId: string, meta: ImageKeywords): void {
+  const { title, description, keywords } = meta;
+  getDb().prepare("UPDATE images SET pending_keyword_json = ? WHERE id = ?")
+    .run(JSON.stringify({ title, description, keywords }), imageId);
+}
+
 export function saveImageKeywords(
   imageId: string,
-  meta: { title: string; description: string; keywords: string[] },
+  meta: ImageKeywords,
 ): void {
   getDb()
     .prepare(
-      `UPDATE images SET title = ?, description = ?, keywords_json = ? WHERE id = ?`,
+      `UPDATE images SET title = ?, description = ?, keywords_json = ?, pending_keyword_json = NULL WHERE id = ?`,
     )
     .run(meta.title, meta.description, JSON.stringify(meta.keywords), imageId);
 }
@@ -622,6 +847,9 @@ export function settlePendingVerdict(
     verdictSource?: "qa" | "generation";
   },
 ): boolean {
+  if (input.verdict === "keep" && input.verdictSource !== "generation" && isUnjudgedReason(input.reason)) {
+    input = { ...input, verdict: "error", verdictSource: "qa" };
+  }
   const row = getImageRow(imageId);
   if (!row || row.verdict !== "pending") return false;
   const db = getDb();
@@ -641,6 +869,10 @@ export function settlePendingVerdict(
       db.prepare("UPDATE jobs SET kept_count = kept_count + 1, updated_at = ? WHERE id = ?").run(now(), row.job_id);
     }
     db.exec("COMMIT");
+    if (changed) {
+      const job = getJobRow(row.job_id);
+      if (job) appendBatchLog(job, input.verdict === "error" ? "ERROR" : "INFO", `Image ${imageId}: ${input.verdict}; source=${input.verdictSource ?? "qa"}; ${input.reason}`);
+    }
     return changed;
   } catch (error) {
     db.exec("ROLLBACK");
@@ -648,19 +880,38 @@ export function settlePendingVerdict(
   }
 }
 
-/** Stop marks unfinished QA as rejected. Kept count stays where it is. */
+/** Unfinished QA has no verdict. It never becomes a Keep or a visual Reject. */
 export function rejectPendingImages(jobId: string, reason: string): number {
   const result = getDb()
     .prepare(
-      `UPDATE images SET verdict = 'reject', verdict_source = 'qa', reason = ?, cull_json = NULL
+      `UPDATE images SET verdict = 'error', verdict_source = 'qa', reason = ?, cull_json = NULL
        WHERE job_id = ? AND verdict = 'pending'`,
     )
     .run(reason, jobId);
+  const row = getJobRow(jobId);
+  if (row && Number(result.changes) > 0) appendBatchLog(row, "WARN", `${result.changes} images not judged: ${reason}`);
   return Number(result.changes);
 }
 
 export function saveImageExportPath(imageId: string, exportPath: string): void {
   getDb().prepare("UPDATE images SET export_path = ? WHERE id = ?").run(exportPath, imageId);
+  logImageExport(imageId, exportPath);
+}
+
+export function completeImageExport(imageId: string, exportPath: string, agencyRel: string, status: "skipped" | "done"): void {
+  getDb().prepare("UPDATE images SET export_path = ?, agency_rel = ?, upscale_status = ? WHERE id = ?")
+    .run(exportPath, agencyRel, status, imageId);
+  logImageExport(imageId, exportPath);
+}
+
+function logImageExport(imageId: string, exportPath: string): void {
+  const image = getImageRow(imageId);
+  const row = image ? getJobRow(image.job_id) : null;
+  if (row) appendBatchLog(row, "INFO", `Exported image ${imageId}: ${path.basename(exportPath)}`);
+}
+
+export function clearImagePreviewPath(imageId: string): void {
+  getDb().prepare("UPDATE images SET preview_path = NULL WHERE id = ?").run(imageId);
 }
 
 export function clearImageExportPath(imageId: string): void {

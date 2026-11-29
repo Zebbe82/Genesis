@@ -1,4 +1,5 @@
-import { MIDJOURNEY_MODEL_ID } from "./models";
+import { MIDJOURNEY_MODEL_ID, attemptBudget } from "./models";
+import type { GenerationActivity } from "./types";
 
 /** One Midjourney imagine job. The website returns this many separate files. */
 export const MJ_IMAGES_PER_JOB = 4;
@@ -8,6 +9,13 @@ export const MJ_DEFAULT_JOBS = 5;
 
 export const MJ_MAX_KEEP_CHOICES = [1, 2, 3, 4] as const;
 export const MJ_DEFAULT_MAX_KEEP = 2;
+
+/** Budget potential keeps, then convert them to complete four-image MJ jobs. */
+export function midjourneyAttemptBudget(targetCount: number, maxKeep: number): number {
+  const target = Math.max(0, Math.floor(targetCount));
+  if (target === 0) return 0;
+  return Math.ceil(attemptBudget(target) / clampMaxKeep(maxKeep)) * MJ_IMAGES_PER_JOB;
+}
 
 /** Current default. The form can change it for a batch. */
 export const MJ_DEFAULT_VERSION = "8.2";
@@ -57,10 +65,17 @@ export const DEFAULT_MIDJOURNEY_SETTINGS: MidjourneySettings = {
 };
 
 export const MJ_NOT_CONNECTED =
-  "Midjourney is not connected. Use Accedi a Midjourney and sign in on this computer.";
+  "Midjourney is not connected. Sign in on this computer.";
 
 export const MJ_SESSION_EXPIRED =
-  "Midjourney session expired. The batch stopped. Sign in again with Accedi a Midjourney.";
+  "Midjourney session expired. Sign in again to continue.";
+
+export const MJ_VERIFICATION_REQUIRED = "Complete the Cloudflare check in Genesis to continue.";
+export const MJ_VERIFICATION_PENDING = "Midjourney is checking the connection.";
+
+export function midjourneySignInRequired(message: string | null | undefined): boolean {
+  return Boolean(message?.startsWith("Midjourney session expired.") || message?.startsWith("Midjourney is not connected."));
+}
 
 export const SERIES_RANK_REASON = "A higher-scoring image in this series was kept.";
 
@@ -119,10 +134,10 @@ export function readMidjourneySettings(raw: string | null | undefined): Midjourn
   }
 }
 
-/** Older Midjourney builds used --hd. Current ones spend Fast hours through --q 2. */
+/** V8 uses native --hd resolution; --q 2 is a quality setting for V6/V7. */
 function midjourneyHdFlag(version: string): string {
   const major = Number(version.split(".")[0]);
-  if (Number.isFinite(major) && major > 0 && major < 6) return "--hd";
+  if (Number.isFinite(major) && major > 0 && (major < 6 || major >= 8)) return "--hd";
   return "--q 2";
 }
 
@@ -157,6 +172,18 @@ export class MidjourneySessionError extends Error {
 
 export function isMidjourneySessionError(error: unknown): boolean {
   return error instanceof MidjourneySessionError || (error instanceof Error && error.name === "MidjourneySessionError");
+}
+
+/** Once MJ accepted a job, failures must never cause another paid submission. */
+export class MidjourneyJobError extends Error {
+  constructor(public readonly jobId: string, public readonly phase: "status" | "download" | "storage", detail: string) {
+    super(`Midjourney job ${jobId}: ${phase} failed. ${detail}`);
+    this.name = "MidjourneyJobError";
+  }
+}
+
+export function isMidjourneyJobError(error: unknown): boolean {
+  return error instanceof Error && error.name === "MidjourneyJobError";
 }
 
 export type SeriesImage = {
@@ -228,7 +255,7 @@ export function selectSeriesKeeps(images: readonly SeriesImage[], maxKeep: numbe
 }
 
 export type SeriesYield =
-  | { kind: "images"; images: SeriesImage[] }
+  | { kind: "images"; images: SeriesImage[]; error?: string }
   | { kind: "stop"; error?: string }
   | { kind: "again" };
 
@@ -236,7 +263,8 @@ export type SeriesYield =
  * Launches Midjourney jobs until the kept target is met.
  * `jobCap` is how many jobs are in flight, not how many images are kept.
  * A series that keeps nothing does not count toward the target.
- * Nothing is queued past the cap: a new job starts only when one finishes.
+ * Each job reserves its possible keeps until generation AND judging finish.
+ * Replacements launch only when settled rejections leave a real shortfall.
  */
 export async function driveMidjourneyJobs(input: {
   targetCount: number;
@@ -265,9 +293,10 @@ export async function driveMidjourneyJobs(input: {
   const safetyCap = Math.max(0, Math.floor(input.safetyCap));
 
   const roomForAnother = () => safetyCap - attempts - inFlight * MJ_IMAGES_PER_JOB >= MJ_IMAGES_PER_JOB;
+  const needsAnother = () => kept + inFlight * maxKeep < target;
 
   const launch = () => {
-    while (!halt && !exhausted && !input.stopped?.() && kept < target && inFlight < cap && roomForAnother()) {
+    while (!halt && !exhausted && !input.stopped?.() && needsAnother() && inFlight < cap && roomForAnother()) {
       inFlight += 1;
       jobsStarted += 1;
       peakInFlight = Math.max(peakInFlight, inFlight);
@@ -290,6 +319,10 @@ export async function driveMidjourneyJobs(input: {
           attempts += images.length;
           keptIds.push(...chosen);
           input.onSettled?.(images, chosen);
+          if (series.error) {
+            halt = true;
+            error = series.error;
+          }
         } catch (caught) {
           if (isMidjourneySessionError(caught)) {
             halt = true;
@@ -311,6 +344,13 @@ export async function driveMidjourneyJobs(input: {
     await Promise.race(pending);
     if (!halt && !exhausted && !input.stopped?.()) launch();
   }
+  if (!error && kept < target && !input.stopped?.()) {
+    error = attempts + MJ_IMAGES_PER_JOB > safetyCap
+      ? `Generation safety limit reached: ${kept}/${target} kept after ${attempts}/${safetyCap} generated images.`
+      : exhausted
+        ? `No unused prompts remain: ${kept}/${target} images kept.`
+        : `Generation stopped before the target was reached: ${kept}/${target} images kept.`;
+  }
   return { keptIds, peakInFlight, jobsStarted, error };
 }
 
@@ -323,16 +363,28 @@ type BridgePayload = {
   images?: unknown;
   connected?: boolean;
   ready?: boolean;
+  diagnostics?: unknown;
+  runtime?: unknown;
+  verificationRequired?: boolean;
+  verificationPending?: boolean;
+  signingIn?: boolean;
+  needsSignIn?: boolean;
 };
 
 const SUBMIT_CALL_MS = 120_000;
 const STATUS_CALL_MS = 30_000;
-const FILES_CALL_MS = 180_000;
+const FILES_CALL_MS = 90_000;
+const FILES_TOTAL_MS = 180_000;
 const STATUS_POLL_MS = 2500;
 /** A job the site never lists is treated as lost after this long. */
 const MISSING_JOB_MS = 3 * 60 * 1000;
 
-let connectionCache: { at: number; connected: boolean; ready: boolean } | null = null;
+type MidjourneyRuntime = Partial<Record<"version" | "electron" | "chrome" | "platform" | "arch", string>> & { gate: boolean };
+let connectionCache: (MidjourneyLink & { at: number; runtime?: MidjourneyRuntime }) | null = null;
+
+export function midjourneyRuntimeInfo(): MidjourneyRuntime | null {
+  return connectionCache?.runtime ?? null;
+}
 
 export function midjourneyBridgeConfigured(): boolean {
   return Boolean(process.env.LOTTO_MJ_BRIDGE?.trim() && process.env.LOTTO_MJ_BRIDGE_TOKEN?.trim());
@@ -371,26 +423,46 @@ async function bridgeFetch(
     cache: "no-store",
   });
   const payload = (await response.json().catch(() => null)) as BridgePayload | null;
-  if (!payload || typeof payload !== "object") return { error: "offline" };
+  if (!response.ok) return { error: "bridge", detail: `Desktop bridge ${path}: HTTP ${response.status}` };
+  if (!payload || typeof payload !== "object") return { error: "bridge", detail: `Desktop bridge ${path}: invalid JSON response` };
   return payload;
 }
 
-export type MidjourneyLink = { connected: boolean; ready: boolean };
+export type MidjourneyLink = {
+  connected: boolean;
+  ready: boolean;
+  verificationRequired?: boolean;
+  verificationPending?: boolean;
+  signingIn?: boolean;
+  needsSignIn?: boolean;
+};
 
 export async function refreshMidjourneyLink(maxAgeMs = 10_000): Promise<MidjourneyLink> {
   if (!midjourneyBridgeConfigured()) {
     connectionCache = { at: Date.now(), connected: false, ready: false };
     return { connected: false, ready: false };
   }
-  if (connectionCache && Date.now() - connectionCache.at < maxAgeMs) {
-    return { connected: connectionCache.connected, ready: connectionCache.ready };
+  if (connectionCache && !connectionCache.signingIn && !connectionCache.verificationPending &&
+      !connectionCache.verificationRequired && Date.now() - connectionCache.at < maxAgeMs) {
+    return connectionCache;
   }
   try {
     const payload = await bridgeFetch("/session");
     const connected = payload.connected === true;
     const ready = payload.ready === true || connected;
-    connectionCache = { at: Date.now(), connected, ready };
-    return { connected, ready };
+    const runtime: MidjourneyRuntime = { gate: false };
+    if (payload.runtime && typeof payload.runtime === "object") {
+      const details = payload.runtime as Record<string, unknown>;
+      for (const key of ["version", "electron", "chrome", "platform", "arch"] as const) {
+        if (typeof details[key] === "string") runtime[key] = details[key].slice(0, 80);
+      }
+      runtime.gate = details.gate === true;
+    }
+    const link = { connected, ready, verificationRequired: payload.verificationRequired === true,
+      verificationPending: payload.verificationPending === true, signingIn: payload.signingIn === true,
+      needsSignIn: payload.needsSignIn === true };
+    connectionCache = { at: Date.now(), runtime, ...link };
+    return link;
   } catch {
     connectionCache = { at: Date.now(), connected: false, ready: false };
     return { connected: false, ready: false };
@@ -409,69 +481,136 @@ export function markMidjourneyDisconnected(): void {
 export async function requestMidjourneyImages(input: {
   prompt: string;
   mode: "fast" | "relaxed";
+  acceptedJobId?: string;
   signal?: AbortSignal;
   onSubmitted?: (jobId: string) => void;
+  onDiagnostic?: (level: "INFO" | "WARN" | "ERROR", message: string) => void;
+  onProgress?: (activity: GenerationActivity) => void;
 }): Promise<Buffer[]> {
   const link = await refreshMidjourneyLink(0);
-  if (!midjourneyBridgeConfigured() || !link.ready) {
+  if (link.verificationRequired) throw new MidjourneySessionError(MJ_VERIFICATION_REQUIRED);
+  if (!midjourneyBridgeConfigured() || (!link.ready && !link.verificationPending)) {
     markMidjourneyDisconnected();
     throw new MidjourneySessionError(MJ_NOT_CONNECTED);
   }
   const timeoutMs = input.mode === "relaxed" ? 45 * 60 * 1000 : 15 * 60 * 1000;
-  const job = await bridgeFetch("/submit", {
-    method: "POST",
-    body: { prompt: input.prompt, mode: input.mode },
-    signal: input.signal,
-    timeoutMs: SUBMIT_CALL_MS,
-  });
-  if (job.error === "session") {
-    markMidjourneyDisconnected();
-    throw new MidjourneySessionError(MJ_SESSION_EXPIRED);
-  }
-  if (job.error || !job.jobId) {
-    throw new Error(job.detail ? `Midjourney job failed (${job.detail}).` : "Midjourney did not accept the job.");
-  }
-  const jobId = job.jobId;
-  input.onSubmitted?.(jobId);
-  const started = Date.now();
-  let lastSeen = started;
-  for (;;) {
+  let jobId = input.acceptedJobId;
+  if (jobId) {
+    input.onDiagnostic?.("INFO", `MJ resuming accepted job ${jobId}.`);
+  } else {
     if (input.signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    const status = await bridgeFetch("/status", { method: "POST", body: { jobId }, signal: input.signal });
-    if (status.error === "session") {
+    // Keep the accepted job ID even if Stop is clicked while the submission is in flight.
+    const job = await bridgeFetch("/submit", {
+      method: "POST",
+      body: { prompt: input.prompt, mode: input.mode },
+      timeoutMs: SUBMIT_CALL_MS,
+    });
+    if (job.error === "session") {
       markMidjourneyDisconnected();
       throw new MidjourneySessionError(MJ_SESSION_EXPIRED);
     }
-    if (status.state === "done") break;
-    if (status.state === "failed") {
-      throw new Error(`Midjourney job failed (${status.status || "failed"}).`);
+    if (job.error === "verification") throw new MidjourneySessionError(MJ_VERIFICATION_REQUIRED);
+    if (job.error || !job.jobId) {
+      throw new Error(job.detail ? `Midjourney job failed (${job.detail}).` : "Midjourney did not accept the job.");
     }
-    const now = Date.now();
-    if (status.state !== "missing") lastSeen = now;
-    if (now - lastSeen > MISSING_JOB_MS) throw new Error("Midjourney lost the job.");
-    if (now - started > timeoutMs) throw new Error("Midjourney job timed out.");
-    await new Promise((resolve) => setTimeout(resolve, STATUS_POLL_MS));
+    jobId = job.jobId;
+    input.onSubmitted?.(jobId);
+    input.onDiagnostic?.("INFO", `MJ submitted job ${jobId}; waiting for completion.`);
   }
-  const files = await bridgeFetch("/files", {
-    method: "POST",
-    body: { jobId },
-    signal: input.signal,
-    timeoutMs: FILES_CALL_MS,
+  input.onProgress?.("waiting");
+  let phase: "status" | "download" = "status";
+  try {
+    const started = Date.now();
+    let lastSeen = started;
+    let statusFailures = 0;
+    for (;;) {
+      if (input.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      let status: BridgePayload;
+      try {
+        status = await bridgeFetch("/status", { method: "POST", body: { jobId }, signal: input.signal });
+      } catch (error) {
+        if (input.signal?.aborted) throw error;
+        status = { error: "network", detail: error instanceof Error ? error.message : "request failed" };
+      }
+      if (status.error === "session") {
+        markMidjourneyDisconnected();
+        throw new MidjourneySessionError(MJ_SESSION_EXPIRED);
+      }
+      if (status.error === "verification") throw new MidjourneySessionError(MJ_VERIFICATION_REQUIRED);
+      if (status.error || !status.state) {
+        statusFailures += 1;
+        const detail = status.detail || status.error || "missing job state";
+        input.onDiagnostic?.("WARN", `MJ ${jobId} status attempt ${statusFailures}: ${detail}`);
+        if (statusFailures >= 3) throw new MidjourneyJobError(jobId, "status", detail);
+      } else {
+        statusFailures = 0;
+        if (status.state === "done") break;
+        if (status.state === "failed") throw new MidjourneyJobError(jobId, "status", status.status || "job failed");
+        if (status.state !== "missing") lastSeen = Date.now();
+      }
+      if (Date.now() - lastSeen > MISSING_JOB_MS) throw new MidjourneyJobError(jobId, "status", "Job is missing from Midjourney.");
+      if (Date.now() - started > timeoutMs) throw new MidjourneyJobError(jobId, "status", "Job completion timed out.");
+      await waitForMidjourney(STATUS_POLL_MS, input.signal);
+    }
+    phase = "download";
+    input.onDiagnostic?.("INFO", `MJ ${jobId} completed; downloading four image files.`);
+    input.onProgress?.("downloading");
+    const budget = AbortSignal.timeout(FILES_TOTAL_MS);
+    const signal = input.signal ? AbortSignal.any([input.signal, budget]) : budget;
+    let lastFailure = "Four image files were not returned.";
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (input.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      if (budget.aborted) break;
+      try {
+        const files = await bridgeFetch("/files", { method: "POST", body: { jobId }, signal, timeoutMs: FILES_CALL_MS });
+        if (files.error === "session") {
+          markMidjourneyDisconnected();
+          throw new MidjourneySessionError(MJ_SESSION_EXPIRED);
+        }
+        if (Array.isArray(files.diagnostics)) {
+          for (const line of files.diagnostics.slice(0, 64)) {
+            if (typeof line === "string") input.onDiagnostic?.(files.error ? "WARN" : "INFO", `MJ ${jobId}: ${line}`);
+          }
+        }
+        if (files.error === "verification") throw new MidjourneySessionError(MJ_VERIFICATION_REQUIRED);
+        if (!files.error && Array.isArray(files.images) && files.images.length === MJ_IMAGES_PER_JOB) {
+          const buffers: (Buffer | null)[] = files.images.map((item) => {
+            if (typeof item !== "string" || item.length < 32 || !/^[A-Za-z0-9+/]+={0,2}$/.test(item)) return null;
+            const buffer = Buffer.from(item, "base64");
+            return buffer.length > 32 ? buffer : null;
+          });
+          if (buffers.every((item): item is Buffer => item !== null)) {
+            input.onDiagnostic?.("INFO", `MJ ${jobId}: received four images (${buffers.reduce((sum, buffer) => sum + buffer.length, 0)} bytes).`);
+            input.onProgress?.("saving");
+            return buffers;
+          }
+          lastFailure = "The bridge returned invalid image bytes.";
+        } else {
+          lastFailure = files.detail || files.error || "The bridge did not return four image files.";
+        }
+      } catch (error) {
+        if (input.signal?.aborted || isMidjourneySessionError(error)) throw error;
+        lastFailure = budget.aborted ? "Image download timed out." : error instanceof Error ? error.message : "download failed";
+      }
+      input.onDiagnostic?.("WARN", `MJ ${jobId} download attempt ${attempt + 1}: ${lastFailure}. Retrying this same job only.`);
+      if (attempt < 2 && !budget.aborted) await waitForMidjourney(attempt === 0 ? 1000 : 2500, signal).catch(() => undefined);
+    }
+    throw new MidjourneyJobError(jobId, "download", lastFailure);
+  } catch (error) {
+    if (input.signal?.aborted) throw error;
+    input.onProgress?.("unavailable");
+    if (isMidjourneySessionError(error)) throw error;
+    const failure = isMidjourneyJobError(error) ? error : new MidjourneyJobError(jobId, phase, error instanceof Error ? error.message : "request failed");
+    input.onDiagnostic?.("ERROR", failure instanceof Error ? failure.message : "Midjourney transfer failed");
+    throw failure;
+  }
+}
+
+function waitForMidjourney(milliseconds: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(new DOMException("Aborted", "AbortError")); return; }
+    const abort = () => { clearTimeout(timer); reject(new DOMException("Aborted", "AbortError")); };
+    const timer = setTimeout(() => { signal?.removeEventListener("abort", abort); resolve(); }, milliseconds);
+    signal?.addEventListener("abort", abort, { once: true });
   });
-  if (files.error === "session") {
-    markMidjourneyDisconnected();
-    throw new MidjourneySessionError(MJ_SESSION_EXPIRED);
-  }
-  if (!Array.isArray(files.images) || files.images.length !== MJ_IMAGES_PER_JOB) {
-    throw new Error("Midjourney did not return four image files.");
-  }
-  const buffers = files.images.map((item) => {
-    if (typeof item !== "string" || item.length < 32) return null;
-    const buffer = Buffer.from(item, "base64");
-    return buffer.length > 32 ? buffer : null;
-  });
-  if (buffers.some((item) => !item)) {
-    throw new Error("Midjourney did not return four image files.");
-  }
-  return buffers as Buffer[];
 }

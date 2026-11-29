@@ -11,6 +11,7 @@ export async function POST(
   const { id } = await context.params;
   const row = getJobRow(id);
   if (!row) return Response.json({ error: "Batch not found." }, { status: 404 });
+  if (row.lab_sample) return Response.json({ error: "Sample images are kept at their generated resolution." }, { status: 409 });
   const body = (await request.json().catch(() => null)) as { enabled?: boolean; run?: boolean } | null;
   if (body?.enabled === false && !body.run) {
     setJobUpscaleEnabled(id, false);

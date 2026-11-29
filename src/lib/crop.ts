@@ -17,7 +17,7 @@ export async function fitToRatio(
 ): Promise<{ jpeg: Buffer; cropped: boolean; width: number; height: number }> {
   const requested = normalizeRatio(ratio);
   const target = ratioValue(requested);
-  const size = pixelSize(requested, clampLongSide(longSide));
+  const size = longSide === 0 ? null : pixelSize(requested, clampLongSide(longSide));
   const meta = await sharp(input, { failOn: "none" }).rotate().metadata();
   const width = meta.width ?? 0;
   const height = meta.height ?? 0;
@@ -50,15 +50,13 @@ export async function fitToRatio(
     cropped = true;
   }
 
-  const jpeg = await base
-    .resize(size.width, size.height, { fit: "fill" })
-    .jpeg({ quality: 92 })
-    .toBuffer();
+  if (size) base.resize(size.width, size.height, { fit: "fill" });
+  const jpeg = await base.jpeg({ quality: 92 }).toBuffer();
   const sized = await sharp(jpeg).metadata();
   return {
     jpeg,
     cropped,
-    width: sized.width ?? size.width,
-    height: sized.height ?? size.height,
+    width: sized.width ?? size?.width ?? width,
+    height: sized.height ?? size?.height ?? height,
   };
 }

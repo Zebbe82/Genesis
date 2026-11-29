@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { ConnectionCard } from "@/components/connection-card";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SECRET_FIELDS, type SecretFieldId } from "@/lib/secret-fields";
@@ -68,57 +69,53 @@ export function SecretsPanel({ onSaved }: { onSaved: () => void }) {
 
   const missing = saved ? fields.filter((field) => !saved[field.id]) : fields;
 
-  const ready = saved != null && missing.length === 0;
+  const ready = saved?.openrouter === true;
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>OpenRouter API Key</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        <details
-          open={open}
-          onToggle={(event) => setOpen((event.currentTarget as HTMLDetailsElement).open)}
+    <ConnectionCard
+      name="OpenRouter"
+      status={saved == null ? "Checking key…" : ready ? "Key saved" : "Key required"}
+      actions={(
+        <Button
+          variant="outline"
+          type="button"
+          aria-expanded={open}
+          aria-controls="openrouter-key-form"
+          onClick={() => setOpen((previous) => !previous)}
         >
-          <summary className="cursor-pointer text-sm">
-            {ready ? "Saved on this computer" : "OpenRouter API Key"}
-          </summary>
-          <div className="mt-4 flex flex-col gap-4">
-        <p className="text-sm leading-6 text-muted-foreground">
-          OpenRouter pays for generation and culling. The key stays in this computer's user profile.
-        </p>
-        {saved == null ? <p className="text-sm">Checking the saved key…</p> : null}
-        {fields.map((field) => (
-          <div key={field.id} className="flex flex-col gap-2">
-            <Label htmlFor={`secret-${field.id}`}>{field.label}</Label>
-            <p className="text-sm text-muted-foreground">{field.hint}</p>
-            {saved?.[field.id] ? <p className="text-sm">Saved on this computer.</p> : null}
-            <Input
-              id={`secret-${field.id}`}
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={saved?.[field.id] ? "Paste a new key to replace it" : "Paste the key"}
-              value={values[field.id]}
-              onChange={(event) =>
-                setValues((current) => ({ ...current, [field.id]: event.target.value }))
-              }
-            />
-          </div>
-        ))}
-        {missing.length > 0 && saved ? (
-          <p className="text-sm text-destructive">
-            Missing {missing.map((field) => field.label).join(" and ")}. The batch will not start.
-          </p>
-        ) : null}
-        {error ? <p className="text-sm text-destructive">{error}</p> : null}
-        {notice ? <p className="text-sm">{notice}</p> : null}
-        <Button type="button" className="h-10 w-full" disabled={saving} onClick={() => void save()}>
-          {saving ? "Saving…" : "Save key"}
+          {open ? "Hide key settings" : ready ? "Change key" : "Add key"}
         </Button>
-          </div>
-        </details>
+      )}
+    >
+      <CardContent id="openrouter-key-form" hidden={!open}>
+        <div className="flex flex-col gap-4 border-t border-border pt-4">
+          {fields.map((field) => (
+            <div key={field.id} className="flex flex-col gap-2">
+              <Label htmlFor={`secret-${field.id}`}>{field.label}</Label>
+              <p className="text-sm text-muted-foreground">{field.hint}</p>
+              <Input
+                id={`secret-${field.id}`}
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={saved?.[field.id] ? "Paste a new key to replace it" : "Paste the key"}
+                value={values[field.id]}
+                onChange={(event) =>
+                  setValues((current) => ({ ...current, [field.id]: event.target.value }))
+                }
+              />
+            </div>
+          ))}
+          {missing.length > 0 && saved ? (
+            <p className="text-sm text-destructive">An OpenRouter key is required to start a batch.</p>
+          ) : null}
+          {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+          {notice ? <p role="status" className="text-sm">{notice}</p> : null}
+          <Button type="button" className="h-10 self-start" disabled={saving} onClick={() => void save()}>
+            {saving ? "Saving…" : "Save key"}
+          </Button>
+        </div>
       </CardContent>
-    </Card>
+    </ConnectionCard>
   );
 }

@@ -18,6 +18,11 @@ export function clampLongSide(value: number): number {
   return Math.min(MAX_LONG_SIDE, Math.max(MIN_LONG_SIDE, Math.round(value)));
 }
 
+/** Zero preserves the generated resolution; positive values retain legacy resizing. */
+export function imageLongSide(value: number): number {
+  return value === 0 ? 0 : clampLongSide(value);
+}
+
 /** Above this stretch, the nearest native ratio is far enough to warn. */
 export const FAR_STRETCH = 1.25;
 

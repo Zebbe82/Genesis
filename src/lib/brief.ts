@@ -406,37 +406,22 @@ export function briefIssues(brief: Brief, targetCount: number): string[] {
   return issues;
 }
 
-export function constraintSentences(brief: Brief, crop: boolean, requested: string): string {
-  const lines = [
-    "Correct anatomy only: natural faces, the right number of limbs, five fingers on each visible hand, no extra or missing limbs, no fused body parts, no incoherent or melted objects.",
-  ];
-  if (brief.noText) {
-    lines.push(
-      "No text, letters, numbers, logos, watermarks, signage, or garbled writing anywhere in the image.",
-    );
-  } else {
-    lines.push(
-      "Render only the text the order asked for, spelled correctly. Do not add extra or garbled text.",
-    );
-  }
+/** Describe the requested composition, without quality or anatomy instructions. */
+export function constraintSentences(brief: Brief, crop: boolean, _requested: string): string {
+  const lines: string[] = [];
   if (brief.frames) {
     lines.push(
-      "Include a complete decorative border on all four sides, with extra outer margin so a center crop cannot cut the frame off.",
+      "Decorative border on all four sides, inset from the edges.",
     );
   }
   if (brief.centralCopyspace) {
     lines.push(
-      "Leave the central third empty and quiet for later copy: no subject, face, object, or busy pattern in the middle. Keep interest toward the edges.",
-    );
-  }
-  if (!brief.frames && !brief.centralCopyspace) {
-    lines.push(
-      "Full-bleed composition with no decorative frame, no border, and no letterboxing.",
+      "Empty central third for copy, subjects at the edges.",
     );
   }
   if (crop) {
     lines.push(
-      `The file will be center-cropped to ${requested}. Keep every important edge, border, and subject inset with generous margin so the crop does not eat a frame or a subject.`,
+      "Subject and borders inset with ample edge space.",
     );
   }
   return lines.join(" ");

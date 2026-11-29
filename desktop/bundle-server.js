@@ -14,6 +14,7 @@ const python = process.env.LOTTO_PYTHON || "python3";
 
 function buildEnv() {
   const env = { ...process.env };
+  delete env.GENESIS_ADMIN_LAB;
   delete env.OPENROUTER_API_KEY;
   delete env.PHOTOKEYWORDER_API_TOKEN;
   delete env.LOTTO_SERVER_URL;
@@ -94,10 +95,22 @@ function downloadWindowsNode() {
   }
 }
 
-function pruneBundle() {
-  fs.rmSync(path.join(bundle, "data"), { recursive: true, force: true });
-  fs.rmSync(path.join(bundle, "agent-tools"), { recursive: true, force: true });
-  fs.rmSync(path.join(bundle, "desktop"), { recursive: true, force: true });
+function materializeBundleLinks(dir = bundle) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (fs.lstatSync(full).isSymbolicLink()) {
+      const target = fs.realpathSync(full);
+      const relative = path.relative(standalone, target);
+      if (relative.startsWith("..") || path.isAbsolute(relative)) {
+        throw new Error(`Dependency link escapes standalone: ${full}`);
+      }
+      // Use the staged dependency, including its complete Windows native files.
+      const staged = path.join(bundle, relative);
+      fs.unlinkSync(full);
+      fs.cpSync(staged, full, { recursive: true, dereference: true });
+    }
+    if (fs.statSync(full).isDirectory()) materializeBundleLinks(full);
+  }
 }
 
 function assertNoSecrets() {
@@ -129,6 +142,13 @@ function assertNoSecrets() {
   walk(bundle);
 }
 
+// Release builds must not reuse stale loader output from the custom CSS pipeline.
+const nextDirectory = path.join(root, ".next");
+for (const name of ["cache", "build"]) {
+  const cacheDirectory = path.resolve(nextDirectory, name);
+  if (!cacheDirectory.startsWith(nextDirectory + path.sep)) throw new Error("Invalid build cache path");
+  fs.rmSync(cacheDirectory, { recursive: true, force: true });
+}
 const build = spawnSync("npx", ["next", "build"], {
   cwd: root,
   stdio: "inherit",
@@ -137,6 +157,14 @@ const build = spawnSync("npx", ["next", "build"], {
 });
 if (build.status !== 0) process.exit(build.status ?? 1);
 
+// A stale Turbopack CSS cache can compile successfully while omitting new UI rules.
+const cssDirectory = path.join(root, ".next", "static", "chunks");
+const builtCss = fs.readdirSync(cssDirectory).filter((name) => name.endsWith(".css"))
+  .map((name) => fs.readFileSync(path.join(cssDirectory, name), "utf8")).join("\n");
+for (const selector of [".studio-shell", ".studio-columns", ".studio-gallery"]) {
+  if (!builtCss.includes(selector)) throw new Error(`Refusing to package missing layout CSS: ${selector}. Clear .next/cache and .next/build, then rebuild.`);
+}
+
 const standalone = path.join(root, ".next", "standalone");
 if (!fs.existsSync(path.join(standalone, "server.js"))) {
   console.error("next build did not produce .next/standalone/server.js");
@@ -144,7 +172,12 @@ if (!fs.existsSync(path.join(standalone, "server.js"))) {
 }
 
 fs.rmSync(bundle, { recursive: true, force: true });
-fs.cpSync(standalone, bundle, { recursive: true });
+fs.mkdirSync(bundle, { recursive: true });
+// Copy the compiled application and traced dependencies. Next can also trace
+// local batches and workspace files when the app reads its data directory.
+for (const name of ["server.js", "package.json", ".next", "node_modules"]) {
+  fs.cpSync(path.join(standalone, name), path.join(bundle, name), { recursive: true, dereference: true });
+}
 fs.cpSync(path.join(root, ".next", "static"), path.join(bundle, ".next", "static"), {
   recursive: true,
 });
@@ -154,8 +187,8 @@ if (fs.existsSync(publicDir)) {
 }
 
 addWindowsNatives();
+materializeBundleLinks();
 downloadWindowsNode();
-pruneBundle();
 assertNoSecrets();
 stageUpscaler();
 console.log("Local server bundled in desktop/server-bundle");

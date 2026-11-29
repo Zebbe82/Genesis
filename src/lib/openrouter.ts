@@ -1,6 +1,10 @@
-import { CHAT_MODEL, PEOPLE_CULL_CHAIN, cullChainFor, generationTier, getModel } from "./models";
+import { readOpenRouterAccounting, type AccountingObserver } from "./openrouter-accounting";
+import { CHAT_MODEL, PEOPLE_CULL_CHAIN, cullChainFor, getModel } from "./models";
 import { redactSecrets } from "./redact";
 import { explicitAspectRatio, nearestRatio } from "./ratios";
+import { OPENROUTER_CREDIT_MESSAGE } from "./user-messages";
+
+export { OPENROUTER_CREDIT_MESSAGE } from "./user-messages";
 
 const API = "https://openrouter.ai/api/v1";
 
@@ -26,13 +30,21 @@ export function openRouterAuthFailure(status: number, detail: string): string | 
 }
 
 /** Asks OpenRouter who the key is. No chat and no image. */
-export async function openRouterKeyRejection(): Promise<string | null> {
+export async function openRouterKeyRejection(checkKeyLimit = false): Promise<string | null> {
   if (!openRouterConfigured()) return null;
   try {
     const response = await fetch(`${API}/key`, {
       headers: headers(),
       signal: AbortSignal.timeout(20_000),
     });
+    if (response.status === 402 && checkKeyLimit) return OPENROUTER_CREDIT_MESSAGE;
+    if (response.ok && checkKeyLimit) {
+      const body = await response.json() as { data?: { limit_remaining?: unknown } };
+      const remaining = body.data?.limit_remaining;
+      return typeof remaining === "number" && remaining <= 0
+        ? "This OpenRouter key has reached its spending limit. Increase the limit or use another key."
+        : null;
+    }
     const detail = response.ok ? "" : await response.text();
     return openRouterAuthFailure(response.status, detail);
   } catch {
@@ -49,6 +61,17 @@ function headers(): HeadersInit {
     "HTTP-Referer": "http://127.0.0.1",
     "X-Title": "Genesis",
   };
+}
+
+/** Account charge for a completed request, never a token-price estimate. */
+export async function openRouterGenerationCharge(id: string): Promise<number> {
+  if (!id || id.length > 300) throw new Error("Invalid OpenRouter generation ID");
+  const response = await fetch(`${API}/generation?id=${encodeURIComponent(id)}`, { method: "GET", headers: headers(), signal: AbortSignal.timeout(5000) });
+  if (!response.ok) throw new Error(`OpenRouter accounting HTTP ${response.status}`);
+  const payload = await response.json() as { data?: { total_cost?: unknown } };
+  const cost = payload.data?.total_cost;
+  if (typeof cost !== "number" || !Number.isFinite(cost) || cost < 0) throw new Error("OpenRouter has not published this charge yet");
+  return cost;
 }
 
 export function extractJson(text: string): unknown {
@@ -72,12 +95,10 @@ type ChatContent =
       | { type: "image_url"; image_url: { url: string; detail?: "high" | "low" | "auto" } }
     >;
 
-/** Cheap models still in the lineup. Each retry uses that model's own ratio and resolution. */
+/** Cheap models still in the lineup. Each retry uses that model's own aspect ratios. */
 export const IMAGE_FAILOVER_MODELS = [
-  "krea/krea-2-medium-turbo",
-  "qwen/qwen-image-2.1-turbo",
   "openai/gpt-image-2.5-sunburst",
-  "sourceful/riverflow-v2.5-fast",
+  "qwen/qwen-image-2.1-turbo",
 ] as const;
 
 /** Planning and metadata failover. QA itself uses cullChainFor, which depends on people. */
@@ -110,42 +131,64 @@ export async function chatText(options: {
   system: string;
   user: ChatContent;
   model?: string;
-  temperature?: number;
+  temperature?: number | null;
   timeoutMs?: number;
   maxTokens?: number;
   reasoning?: { enabled?: boolean; effort?: string; exclude?: boolean };
+  requireModelParameters?: boolean;
   signal?: AbortSignal;
+  onAccounting?: AccountingObserver;
 }): Promise<string> {
   const body: Record<string, unknown> = {
     model: options.model ?? CHAT_MODEL,
-    temperature: options.temperature ?? 0.4,
     messages: [
       { role: "system", content: options.system },
       { role: "user", content: options.user },
     ],
   };
+  if (options.temperature !== null) body.temperature = options.temperature ?? 0.4;
   if (options.maxTokens) body.max_tokens = options.maxTokens;
   if (options.reasoning) body.reasoning = options.reasoning;
+  if (options.requireModelParameters) body.provider = { require_parameters: true };
 
   const timeout = AbortSignal.timeout(options.timeoutMs ?? 90_000);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
-  const response = await fetch(`${API}/chat/completions`, {
-    method: "POST",
-    headers: headers(),
-    body: JSON.stringify(body),
-    signal,
-  });
-
-  if (!response.ok) {
-    const detail = redactSecrets(await response.text());
-    throwOpenRouterFailure(response.status, detail, "Lettura modello");
+  const requestHeaders = headers();
+  const callId = crypto.randomUUID();
+  const startedAt = new Date().toISOString();
+  const start = Date.now();
+  const base = { callId, model: options.model ?? CHAT_MODEL, startedAt };
+  options.onAccounting?.({ ...base, phase: "started" });
+  let response: Response | undefined;
+  let raw: string;
+  try {
+    response = await fetch(`${API}/chat/completions`, { method: "POST", headers: requestHeaders, body: JSON.stringify(body), signal });
+    raw = await response.text();
+  } catch (error) {
+    options.onAccounting?.({ ...base, phase: "settled", durationMs: Date.now() - start,
+      ...readOpenRouterAccounting(null, response?.headers.get("x-generation-id")),
+      error: error instanceof Error ? redactSecrets(error.message) : "Transport failure" });
+    throw error;
   }
-
-  const payload = (await response.json()) as {
+  let decoded: unknown;
+  try { decoded = JSON.parse(raw); } catch { decoded = null; }
+  options.onAccounting?.({ ...base, phase: "settled", durationMs: Date.now() - start,
+    ...readOpenRouterAccounting(decoded, response.headers.get("x-generation-id")), error: response.ok ? null : `HTTP ${response.status}` });
+  signal.throwIfAborted();
+  if (!response.ok) throwOpenRouterFailure(response.status, redactSecrets(raw), "Lettura modello");
+  const payload = decoded as {
+    model?: string;
     error?: { message?: string };
     choices?: { message?: { content?: string | null } }[];
-  };
+  } | null;
+  if (!payload) throw new TransientProviderError("OpenRouter returned invalid JSON");
   if (payload.error?.message) throwOpenRouterFailure(200, redactSecrets(payload.error.message), "Lettura modello");
+  if (options.requireModelParameters && options.model && payload.model !== options.model) {
+    if (typeof payload.model !== "string") throw new Error("OpenRouter did not identify the judge for this comparison.");
+    const datedRevision = payload.model.startsWith(options.model + "-") &&
+      /^\d{4}-?\d{2}-?\d{2}$/.test(payload.model.slice(options.model.length + 1));
+    if (!datedRevision) throw new Error("OpenRouter returned a different judge for this comparison.");
+  }
   const content = payload.choices?.[0]?.message?.content;
   if (!content?.trim()) throw new TransientProviderError("OpenRouter returned an empty response");
   return content;
@@ -182,8 +225,6 @@ export async function chatTextFailover(
   throw new Error(TEMPORARY_PROVIDER_MESSAGE);
 }
 
-const IMAGE_RATE_LIMIT_RETRIES = 4;
-
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -211,7 +252,6 @@ async function generateImageOnce(options: {
   modelId: string;
   prompt: string;
   aspectRatio: string;
-  resolution?: string;
   quality?: string;
   signal?: AbortSignal;
 }): Promise<Buffer> {
@@ -221,7 +261,6 @@ async function generateImageOnce(options: {
     aspect_ratio: options.aspectRatio,
     n: 1,
   };
-  if (options.resolution) body.resolution = options.resolution;
   if (options.quality && options.quality.toLowerCase() !== "auto") {
     body.quality = options.quality;
   }
@@ -265,7 +304,6 @@ export async function generateImage(options: {
   modelId: string;
   prompt: string;
   aspectRatio: string;
-  resolution?: string;
   quality?: string;
   signal?: AbortSignal;
 }): Promise<Buffer> {
@@ -278,11 +316,10 @@ export async function generateImage(options: {
       useRequested || !model
         ? requestedAspect
         : explicitAspectRatio(nearestRatio(requestedAspect, model.aspectRatios));
-    const resolution = outputResolution(useRequested || !model ? options.resolution : generationTier(model));
     const quality = useRequested || !model ? options.quality : model.quality;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        return await generateImageOnce({ ...options, modelId, aspectRatio, resolution, quality });
+        return await generateImageOnce({ ...options, modelId, aspectRatio, quality });
       } catch (error) {
         if (isAbortError(error) || isOpenRouterCreditError(error)) throw error;
         const message = error instanceof Error ? error.message : "";
@@ -293,18 +330,6 @@ export async function generateImage(options: {
   }
   throw new Error(TEMPORARY_PROVIDER_MESSAGE);
 }
-
-/** Accepts only a tier the current image endpoints list. 1.5K is not one of them. */
-export function outputResolution(value: string | undefined): string | undefined {
-  if (!value?.trim()) return undefined;
-  const tier = value.trim();
-  if (/^512$/i.test(tier)) return "512";
-  if (/^(1k|2k|4k)$/i.test(tier)) return tier.toUpperCase();
-  throw new Error("This control does not generate at that resolution.");
-}
-
-export const OPENROUTER_CREDIT_MESSAGE =
-  "OpenRouter credits are used up. Add credits at openrouter.ai/settings/credits to continue.";
 
 export class OpenRouterCreditError extends Error {
   constructor() {
@@ -352,7 +377,7 @@ async function modelHasEndpoints(id: string): Promise<boolean> {
   }
 }
 
-/** Default QA judge is Gemini 3.8 Flash. No People is chosen per image in reviewImage. */
+/** Compatibility lookup for other vision tasks; reviewImage uses the active judge directly. */
 export async function cullModelId(): Promise<string> {
   if (cullModelCache && Date.now() - cullModelCache.at < 10 * 60_000) {
     return cullModelCache.id;

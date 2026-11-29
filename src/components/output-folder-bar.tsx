@@ -1,34 +1,38 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useImperativeHandle, useState, type Ref } from "react";
 import { Button } from "@/components/ui/button";
 import { genesisBridge } from "@/lib/desktop";
 
+export type OutputFolderHandle = { choose: () => Promise<void> };
+
 export function OutputFolderBar({
+  ref,
   folder,
   onFolder,
   invalid = false,
-  promptToken = 0,
+  compact = false,
 }: {
+  ref?: Ref<OutputFolderHandle>;
   folder: string | null;
   onFolder: (folder: string) => void;
   invalid?: boolean;
-  promptToken?: number;
+  compact?: boolean;
 }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   async function choose() {
-    setError(null);
     const bridge = genesisBridge();
-    if (!bridge) {
-      setError("Choose the folder in the Genesis app.");
-      return;
-    }
-    const picked = await bridge.pickFolder();
-    if (!picked) return;
-    setBusy(true);
     try {
+      const picked = await bridge?.pickFolder();
+      setError(null);
+      if (!bridge) {
+        setError("Choose the folder in the Genesis app.");
+        return;
+      }
+      if (!picked) return;
+      setBusy(true);
       const response = await fetch("/api/settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -47,12 +51,7 @@ export function OutputFolderBar({
     }
   }
 
-  useEffect(() => {
-    if (promptToken < 1) return;
-    void choose();
-    // choose is stable enough for an explicit picker prompt
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [promptToken]);
+  useImperativeHandle(ref, () => ({ choose }));
 
   async function open() {
     if (!folder) return;
@@ -67,20 +66,20 @@ export function OutputFolderBar({
   }
 
   return (
-    <div className={invalid ? "flex flex-col gap-2 rounded-xl border border-red-500 p-2" : "flex flex-col gap-2"}>
-      <span className="text-sm font-medium">Destination folder</span>
-      {invalid ? <p className="text-sm text-red-300">Please select a destination folder before starting the batch.</p> : null}
+    <div className={`${compact ? "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1" : "flex flex-col gap-2"} ${invalid ? "rounded-xl border border-red-500 p-2" : ""}`}>
+      <span className={compact ? "col-span-2 text-xs font-medium" : "text-sm font-medium"}>Destination folder</span>
+      {invalid ? <p className="col-span-2 text-sm text-red-300">Please select a destination folder before starting the batch.</p> : null}
       {folder ? (
-        <p className="break-all text-sm text-muted-foreground">{folder}</p>
+        <p title={folder} className={compact ? "truncate text-sm text-muted-foreground" : "break-all text-sm text-muted-foreground"}>{folder}</p>
       ) : (
-        <p className="text-sm text-muted-foreground">Choose the folder where the JPEGs should be saved.</p>
+        <p className="text-xs text-muted-foreground">Choose where to save the JPEGs.</p>
       )}
       <div className="flex gap-2">
         <Button
           id="folder-choose"
           type="button"
           variant="outline"
-          className="h-10 flex-1"
+          className={compact ? "h-8 px-2 text-xs" : "h-10 flex-1"}
           disabled={busy}
           onClick={() => void choose()}
         >
@@ -90,14 +89,14 @@ export function OutputFolderBar({
           id="folder-open"
           type="button"
           variant="outline"
-          className="h-10 flex-1"
+          className={compact ? "h-8 px-2 text-xs" : "h-10 flex-1"}
           disabled={!folder}
           onClick={() => void open()}
         >
           Open
         </Button>
       </div>
-      {error ? <p className="text-sm text-destructive">{error}</p> : null}
+      {error ? <p className="col-span-2 text-sm text-destructive">{error}</p> : null}
     </div>
   );
 }

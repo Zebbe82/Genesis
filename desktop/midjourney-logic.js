@@ -9,7 +9,7 @@ const CHROME_UA =
 const SUBMIT_GAP_MS = 1500;
 
 const LOGIN_BANNER =
-  "Fai il login su Midjourney — la finestra si chiuderà da sola appena l'accesso è attivo (oppure chiudila tu, la sessione resta salvata)";
+  "Sign in to Midjourney. This window closes when Genesis confirms your connection.";
 
 const COOKIE_NOISE =
   /^(?:cf_|__cf|_ga|_gid|_gcl|_hj|_fbp|_ttp|mp_|ajs_|ph_|__stripe|optanon|cookieyes)/i;
@@ -25,18 +25,21 @@ const JOB_STATUS_SOURCE = "useJobSubmitter_fetchJobStatus";
  * Full-size files per grid slot, best first. The CDN caches a 404 for a file
  * that was requested before the job finished, so later extensions are fallbacks.
  */
-const FULL_IMAGE_EXTENSIONS = ["png", "jpeg", "webp"];
+const FULL_IMAGE_EXTENSIONS = ["png", "jpeg", "jpg", "webp"];
 
 function cookieName(cookie) {
   if (typeof cookie === "string") return cookie;
   return cookie && typeof cookie.name === "string" ? cookie.name : "";
 }
 
-function looksLikeGate(url, title) {
+function looksLikeVerification(url, title) {
   const blob = `${url || ""} ${title || ""}`.toLowerCase();
-  return /\/(login|sign-in|signin|auth\/|challenge)\b|accounts\.google|cdn-cgi|challenges\.cloudflare|just a moment|attention required|verify you are human/.test(
-    blob,
-  );
+  return /cdn-cgi|challenges\.cloudflare|just a moment|attention required|verify you are human/.test(blob);
+}
+
+function looksLikeGate(url, title) {
+  return looksLikeVerification(url, title) ||
+    /\/(login|sign-in|signin|auth\/|challenge)\b|accounts\.google/i.test(url || "");
 }
 
 function isAuthCookie(name) {
@@ -52,13 +55,13 @@ function classifySession({ cookies = [], page = null } = {}) {
   const names = cookies.map(cookieName).filter(Boolean);
   const hasCookies = names.length > 0;
   const authCookie = names.some(isAuthCookie);
-  const gate = page ? looksLikeGate(page.url, page.title) : false;
+  const gate = Boolean(page && (page.gate || looksLikeGate(page.url, page.title)));
   const userId = Boolean(page && page.userId);
   const avatar = Boolean(page && page.avatar);
   const prompt = Boolean(page && page.prompt && page.signIn !== true);
   const dom = Boolean(page && !gate && (userId || avatar || prompt));
-  const connected = Boolean(authCookie || dom);
-  const ready = Boolean(connected || hasCookies);
+  const connected = Boolean(!gate && (authCookie || dom));
+  const ready = Boolean(!gate && (connected || hasCookies));
   return { connected, ready, gate, hasCookies };
 }
 
@@ -172,7 +175,8 @@ const PAGE_PROBE = `(() => {
       "[class*='avatar' i], img[alt*='avatar' i], img[alt*='profile' i], [aria-label*='profile' i], [aria-label*='account' i], [data-testid*='avatar' i]",
     ),
   );
-  return { url: location.href, title: document.title, prompt, avatar, userId: "", signIn };
+  const gate = Boolean(document.querySelector("#challenge-form, #challenge-running, #cf-challenge-running"));
+  return { url: location.href, title: document.title, prompt, avatar, userId: "", signIn, gate };
 })()`;
 
 module.exports = {
@@ -191,6 +195,7 @@ module.exports = {
   isJobId,
   jobState,
   looksLikeGate,
+  looksLikeVerification,
   readJobStatus,
   readSubmitResult,
   submitBody,

@@ -22,6 +22,7 @@ export type Brief = {
 };
 
 export type PlannedPrompt = {
+  background?: "scene" | "white" | "black";
   index: number;
   style: Style;
   requestedRatio: string;
@@ -37,13 +38,15 @@ export type PlannedPrompt = {
   framing?: string;
 };
 
-export type JobStatus = "running" | "done" | "failed" | "stopped";
+export type JobStatus = "running" | "paused" | "done" | "failed" | "stopped";
 
 export type PipelineStage = "generate" | "keyword" | "export" | "done";
+export type GenerationActivity = "waiting" | "downloading" | "saving" | "unavailable";
 
 export type KeywordStatus =
   | "off"
   | "missing_token"
+  | "awaiting_connection"
   | "running"
   | "done"
   | "partial"
@@ -71,22 +74,27 @@ export type JobImage = {
   reason: string;
   /** Absolute path of the JPEG copied into the destination folder. */
   exportPath?: string | null;
+  /** Native preview in the export folder; never counts as a finished export. */
+  previewPath?: string | null;
   cullDefects: CullDefect[];
   title: string | null;
   description: string | null;
   keywords: string[] | null;
+  metadataWritePending?: boolean;
   agencyReady: boolean;
-  /** "skipped" when the user exported native resolution. "done" after 4x upscale. */
+  /** "skipped" when the user exported native resolution. "done" after AI upscale. */
   upscaleStatus?: "done" | "skipped" | "failed" | null;
 };
 
 export type JobView = {
+  background?: string;
   id: string;
   orderText: string;
   targetCount: number;
   brief: Brief;
   modelId: string;
   modelName: string;
+  midjourney?: { version: string; hd: boolean };
   autoKeyword: boolean;
   safetyCap: number;
   status: JobStatus;
@@ -108,7 +116,14 @@ export type JobView = {
   upscaleEnabled: boolean;
   /** Automatic AI judge, or keep every generation for a person to review. */
   cullingMode: CullingMode;
+  cullSavedOnly?: boolean;
+  canResume?: boolean;
+  canJudgeSaved?: boolean;
+  finishingStop?: boolean;
+  labSample?: boolean;
+  qualityCosts?: import("./qa-costs").QaCostSummary;
   pipelineStage: PipelineStage;
+  generationActivity?: GenerationActivity | null;
   createdAt: string;
   updatedAt: string;
   images: JobImage[];

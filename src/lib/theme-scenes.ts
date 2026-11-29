@@ -22,34 +22,123 @@ const CHRISTMAS_SCENES = [
   "Gift wrapping with a red ribbon on the carpet beside a Christmas tree",
   "A Christmas dinner toast around a candlelit table, every place setting fully in frame",
   "A florist tying pine and red berries into Christmas bouquets at a market stall",
-  "A hotel concierge handing a wrapped Christmas parcel across a marble desk",
+  "Santa Claus placing wrapped Christmas gifts beneath a decorated fir tree",
   "A choir rehearsing Christmas carols under warm stage lights",
   "A Christmas market stall with handmade decorations and warm bulbs",
   "Hot cocoa and marshmallows beside a Christmas fireplace",
   "A festive Christmas table centerpiece with candles and pine",
   "Christmas stockings hanging on a mantel",
   "Christmas presents being opened on the floor, ribbons and boxes fully visible",
-  "Winter forest pine branches with frost, gathered as Christmas greenery",
-  "Red baubles packed in a wooden box for Christmas",
-  "Mulled wine spices simmering in a saucepan for Christmas",
-  "Holiday shopping bags carried along a snow-lit street at Christmas",
+  "A Christmas wreath of frosted pine and red berries on a wooden door",
+  "Red Christmas baubles packed in a wooden box with pine sprigs",
+  "Gingerbread Christmas trees with white icing and candy cane decorations",
+  "Santa Claus loading Christmas presents onto a red sleigh beside reindeer",
   "A living room where a Christmas tree is being decorated",
-  "Carolers standing together on a snowy square at Christmas",
-  "A red sled waiting on a front path decorated for Christmas",
-  "Rolls of patterned paper and scissors ready for Christmas parcels",
+  "Carolers in Santa hats singing beside an illuminated Christmas tree",
+  "A red sled carrying wrapped Christmas gifts beneath an illuminated fir tree",
+  "Christmas parcels wrapped in star-patterned paper with red ribbon and gold bells",
   "A small nativity figurine set on a sideboard at Christmas",
-  "Pine garland laid along a staircase for Christmas",
+  "Christmas garland with red bows laid along a staircase",
   "A Christmas star topper resting on a ladder step",
   "Candy canes standing in a ceramic jar for Christmas",
-  "A snowman in a front yard wearing a scarf at Christmas",
-  "A reindeer figure in a shop window dressed for Christmas",
+  "A snowman wearing a Santa hat beside an outdoor Christmas tree",
+  "A reindeer figure in a shop window beside a Christmas sleigh and wrapped gifts",
   "A Christmas card and envelope lying on linen",
-  "Lights being fastened along a roofline for Christmas",
-  "A platter of roast vegetables served for Christmas dinner",
+  "Christmas decorations and fairy lights covering a snowy house facade",
+  "Santa Claus peeking around a chimney with a sack of Christmas presents",
   "An advent calendar hanging on a kitchen door at Christmas",
-  "A fresh fir tied to a car roof on the way home for Christmas",
-  "A quiet Christmas morning with unopened parcels by the window",
+  "A Christmas tree tied to a car roof with red ribbon and a gold star",
+  "A ceramic Santa figurine beside Christmas stockings and pine garland",
 ];
+
+const CHRISTMAS_CREATIVE = [
+  "Santa Claus squeezing an overflowing sack of Christmas gifts into a tiny elevator",
+  "A cat asleep inside a Christmas wreath while baubles hang from its whiskers",
+  "Santa Claus untangling Christmas fairy lights wrapped around his boots",
+  "Reindeer inspecting a map beside a Christmas sleigh piled with presents",
+  "A dog guarding Christmas presents while wearing oversized reindeer antlers",
+  "Santa Claus balancing a towering stack of Christmas gift boxes on a doorstep",
+];
+
+const CHRISTMAS_PARADOX = [
+  "Santa Claus waiting at a bus stop with reindeer and a sack of Christmas gifts",
+  "A giant Christmas bauble towing a tiny sleigh carrying Santa Claus",
+  "Santa Claus sunbathing on a tropical beach beside a Christmas tree made of seashells",
+  "Reindeer seated at a Christmas dinner table while Santa Claus serves carrots",
+  "A Christmas tree decorating a tiny seated Santa Claus with fairy lights",
+  "A penguin delivering Christmas gifts from a sleigh pulled by toy reindeer",
+  "Santa Claus doing laundry as Christmas stockings overflow from every machine",
+  "A snowman selling miniature Christmas trees from an ice cream cart",
+  "Christmas gingerbread people building a life-sized house from wrapped presents",
+  "Santa Claus riding a toy train through towering Christmas gift boxes",
+  "A reindeer using a treadmill to pull a stationary Christmas sleigh",
+  "A Christmas wreath serving as a tiny Ferris wheel for ceramic Santa figurines",
+];
+
+// Concrete alternatives to broad menu labels; a scene can show health or business
+// without literally putting the words "health" or "business" in the picture.
+const CATEGORY_CUES: Record<string, string> = {
+  food: "food|meal|dish|fruit|vegetable|bread|pasta|salad|pizza|sushi|dessert|pastry|cake|soup",
+  health: "doctor|nurse|patient|stethoscope|thermometer|blood pressure|medical|hospital|clinic|examination|vaccine",
+  technology: "computer|laptop|smartphone|robot|circuit|microchip|server|tablet|keyboard|processor",
+  "the office": "office|desk|colleague|coworker|workstation|boardroom|business|meeting",
+  "remote work": "remote work|working from home|home office|video call|telework|freelancer",
+  "a business meeting": "business meeting|boardroom|colleagues|coworkers|conference table|business presentation",
+  fitness: "fitness|exercise|workout|gym|dumbbell|athlete|stretching|treadmill|training",
+  ecology: "ecology|recycling|reusable|solar panel|wind turbine|compost|renewable|waste sorting|seedling",
+  travel: "travel|traveler|tourist|suitcase|backpack|landmark|luggage|passport|map",
+  sport: "sport|athlete|football|basketball|tennis|swimming|volleyball|gymnast|cyclist|runner|racket",
+  animals: "animal|dog|cat|horse|elephant|bird|fox|rabbit|lion|tiger|penguin|deer|bear",
+  "a dog": "dog|puppy|puppies|retriever|labrador|terrier|poodle|beagle|bulldog|husky|dachshund",
+  "a cat": "cat|kitten|kittens|tabby|siamese|feline",
+  family: "family|parent|mother|father|grandparent|siblings",
+  children: "child|children|boy|girl|schoolchild|toddler",
+  "older adults": "older adult|elderly|senior|grandmother|grandfather|retiree",
+  "a home interior": "interior|living room|bedroom|kitchen|bathroom|hallway|staircase|dining room|reading room",
+  nature: "nature|forest|tree|mountain|river|lake|waterfall|wildflower|meadow|wildlife|landscape",
+  spring: "spring|blossom|tulip|daffodil|budding|cherry bloom",
+  summer: "summer|sunbathing|sunflower|beach|swimming pool|deckchair|popsicle",
+  autumn: "autumn|fall leaves|fallen leaves|pumpkin|acorn|chestnut|golden foliage",
+  winter: "winter|snow|ice|icicle|frost|frozen|snowman",
+  halloween: "halloween|jack-o-lantern|witch|ghost|skeleton|haunted|spiderweb|trick-or-treat",
+  easter: "easter|painted eggs|decorated eggs|bunny|egg hunt",
+  "valentine's day": "valentine|heart-shaped|red roses|romantic gift|love letter",
+  "a birthday": "birthday|birthday cake|party hat|candles|balloons",
+  "a wedding": "wedding|bride|groom|bridal|marriage|wedding rings",
+  music: "music|musician|guitar|piano|violin|drum|saxophone|orchestra|singer",
+  art: "art|artist|painting|sculpture|pottery|canvas|easel|paintbrush",
+};
+
+function hasCue(text: string, cue: string): boolean {
+  return new RegExp(`\\b(?:${cue})s?\\b`, "i").test(text);
+}
+
+export function isArchitectureSceneTheme(theme: string): boolean {
+  return theme.toLowerCase().split(/\s+[—–]\s+/)[0]?.trim() === "a home interior";
+}
+
+/** A category label alone is not a visible subject. Reject weak scenes before rendering. */
+export function sceneFitsTheme(scene: string, theme: string): boolean {
+  // A connection explained only after "for/about" is not a depicted subject.
+  const text = scene.trim().split(/\b(?:for|about|in celebration of|in honor of)\b/i)[0]?.trim() ?? "";
+  if (!text) return false;
+  if (/\bchristmas\b/i.test(theme)) {
+    return /\b(santa(?: claus)?|nativity|candy canes?|advent calendar|gingerbread|christmas (?:fir |pine )?(?:trees?|baubles?|ornaments?|wreaths?|stockings?|gifts?|presents?|sleigh|garland|market|decorations?|carols?|cards?|star|parcels?|bouquets?|fireplace|table|dinner)|(?:decorated|illuminated) (?:fir|christmas) tree)\b/i.test(text);
+  }
+  const category = theme.toLowerCase().split(/\s+[—–]\s+/)[0]?.trim() ?? "";
+  const cues = CATEGORY_CUES[category];
+  if (cues) return hasCue(text, cues);
+  const words = category.match(/[a-z]{3,}/g)?.filter((word) => !["the", "and", "with", "for"].includes(word)) ?? [];
+  return words.length === 0 || words.some((word) => new RegExp(`\\b${word.replace(/s$/, "")}s?\\b`, "i").test(text));
+}
+
+/** Keep some Santa in a catalog Christmas batch without imposing him on a custom subject. */
+export function includeSanta(scenes: string[], theme: string, count: number, avoid: readonly string[] = []): string[] {
+  if (!/^christmas$/i.test(theme.trim()) || count < 6 || scenes.some((scene) => /\bsanta\b/i.test(scene))) return scenes;
+  const santa = CHRISTMAS_SCENES.find((scene) => /\bsanta\b/i.test(scene) && !avoid.includes(scene));
+  if (!santa) return scenes;
+  return [santa, ...scenes].slice(0, count);
+}
 
 /**
  * Situational, setting, and mood variations. The subject stays itself.
@@ -63,11 +152,30 @@ const SITUATION_PATTERNS = [
   "A weekend market stall devoted to {theme}",
   "A bright storefront display of {theme}",
   "A misty dawn scene featuring {theme}",
-  "A festive table setting whose focus is {theme}",
+  "A bold composition with {theme} oversized beside its everyday accessories",
   "A warm lamp-lit evening centered on {theme}",
   "A close overhead view of {theme}",
   "A side-angle view of {theme} on a clean surface",
   "Another authentic setting where {theme} is unmistakable",
+];
+
+const INTERIOR_SCENES = [
+  "A sunlit living room with arched windows, a low sofa and built-in oak shelving",
+  "A compact kitchen centered on a terrazzo island and one continuous line of cabinets",
+  "A double-height interior with an oak staircase leading to a reading mezzanine",
+  "A bedroom with a linen bed and a built-in window seat",
+  "A tiled bathroom with a curved partition, a wall light and a freestanding basin",
+  "A narrow entrance hallway with a bench below a row of high windows",
+  "A dining room with exposed timber beams and a long table beneath a skylight",
+  "A living room arranged around a fireplace, with two deep alcoves for books",
+];
+
+const INTERIOR_PARADOX = [
+  "A compact living room built around an oversized door swinging on visible hinges",
+  "A stepped home interior with a staircase-wide armchair on a solid mezzanine landing",
+  "A hallway floored like a chessboard, with human-sized chess seats along the walls",
+  "A reading room lined with door-sized book spines hinged like ordinary cabinet doors",
+  "A dining room with a giant folded-paper ceiling canopy mounted to a visible frame",
 ];
 
 /** Professions the fallback must never invent when the user named a different role. */
@@ -75,9 +183,13 @@ const UNRELATED_JOB = /\b(bikers?|djs?|mechanic|mechanics|rockstars?|rock star|s
 
 let situationNonce = 0;
 
-function variedSituations(theme: string): string[] {
+function variedSituations(theme: string, variety: number): string[] {
   situationNonce += 1;
-  const lines = SITUATION_PATTERNS.map((pattern) => pattern.replaceAll("{theme}", theme));
+  const lines = /^christmas$/i.test(theme)
+    ? variety >= 0.85 ? CHRISTMAS_PARADOX : CHRISTMAS_CREATIVE
+    : isArchitectureSceneTheme(theme) && variety >= 0.85
+      ? INTERIOR_PARADOX
+      : SITUATION_PATTERNS.map((pattern) => pattern.replaceAll("{theme}", theme));
   const shift = situationNonce % lines.length;
   return [...lines.slice(shift), ...lines.slice(0, shift)];
 }
@@ -101,7 +213,7 @@ export function enforceSubject(scene: string, lock: string): string {
   if (missingSubject || missingActor || missingChef) {
     text =
       chef && actor
-        ? `${subject}. A ${actor} chef is visibly cooking and interacting with the kitchen, never a plate of food alone. ${text}`
+        ? `${subject}. A ${actor} chef visibly cooking with pans and ingredients. ${text}`
         : `${subject}. ${text}`;
   }
   return text.replace(/\s+/g, " ").trim();
@@ -126,23 +238,23 @@ const GENERIC_PATTERNS = [
   "A wide view of a place that is unmistakably about {theme}",
   "A cultural variation of {theme} using only objects that belong to it",
   "A festive arrangement that a viewer would name as {theme}",
-  "A bright appetizing presentation of {theme}",
+  "A clear presentation of the characteristic details of {theme}",
   "A tidy interior where {theme} is the obvious subject",
   "A market display selling {theme}",
   "A still life of {theme} on linen",
-  "A family meal centered on {theme}",
-  "Staff presenting {theme} to one customer",
+  "A characteristic action directly involving {theme}",
+  "An everyday interaction whose main subject is {theme}",
   "A shelf arranged only around {theme}",
   "A living-room corner devoted to {theme}",
-  "A bakery counter offering {theme}",
+  "Recognizable materials and tools specific to {theme}",
   "A sunlit studio sweep whose only subject is {theme}",
   "A side-angle commercial frame of {theme}",
   "A blue-hour commercial frame of {theme}",
   "A lamp-lit commercial frame of {theme}",
   "A second table styling of {theme}",
   "A third angle of {theme} in a clean setting",
-  "A simple honest preparation of {theme}",
-  "A finished serving of {theme} ready for a guest",
+  "A typical stage in the process directly associated with {theme}",
+  "A completed result directly associated with {theme}",
 ];
 
 function scenesFrom(lines: readonly string[]): ThemeScene[] {
@@ -155,7 +267,8 @@ function scenesFrom(lines: readonly string[]): ThemeScene[] {
 export function scenesForTheme(themeEn: string): ThemeScene[] {
   const theme = themeEn.trim() || "the subject";
   if (/^christmas$/i.test(theme)) return scenesFrom(CHRISTMAS_SCENES);
-  return scenesFrom(GENERIC_PATTERNS.map((pattern) => pattern.replaceAll("{theme}", theme)));
+  const generic = GENERIC_PATTERNS.map((pattern) => pattern.replaceAll("{theme}", theme));
+  return scenesFrom(isArchitectureSceneTheme(theme) ? [...INTERIOR_SCENES, ...generic] : generic);
 }
 
 function shuffleLines(lines: readonly string[]): string[] {
@@ -171,9 +284,7 @@ function shuffleLines(lines: readonly string[]): string[] {
 
 function withTheme(scene: string, themeEn: string): string {
   const trimmed = scene.trim();
-  if (!trimmed) return `A coherent scene about ${themeEn}`;
-  if (trimmed.toLowerCase().includes(themeEn.toLowerCase())) return trimmed;
-  return `${trimmed}. This is a coherent ${themeEn} scene`;
+  return sceneFitsTheme(trimmed, themeEn) ? trimmed : "";
 }
 
 /** Drafts first, then classic scenes. Situational fills are shuffled and only cover gaps. */
@@ -197,8 +308,8 @@ export function assembleThemeScenes(input: {
   );
   const width = variety <= 0 ? local.length : Math.max(1, Math.round(1 + (local.length - 1) * variety));
   const classic = local.slice(0, width);
-  const twists = twistShare(variety) > 0 ? variedSituations(theme) : [];
-  const mixed: string[] = input.drafts.map((scene) => withTheme(scene, theme));
+  const twists = twistShare(variety) > 0 ? variedSituations(theme, variety) : [];
+  const mixed: string[] = input.drafts.map((scene) => withTheme(scene, theme)).filter(Boolean);
   let classicIndex = 0;
   let twistIndex = 0;
   while (mixed.length < Math.max(input.count, classic.length + twists.length) && (classicIndex < classic.length || twistIndex < twists.length)) {
@@ -221,10 +332,11 @@ export function assembleThemeScenes(input: {
   const accepted: Concept[] = (input.avoid ?? []).map((scene) => conceptOf(scene, [theme]));
   for (const candidate of mixed) {
     if (chosen.length >= input.count) break;
+    if (!candidate) continue;
     const concept = conceptOf(candidate, [theme]);
     if (accepted.some((previous) => conceptsConflict(previous, concept, variety))) continue;
     chosen.push(lock ? enforceSubject(candidate, lock) : candidate);
     accepted.push(concept);
   }
-  return chosen.slice(0, input.count);
+  return includeSanta(chosen.slice(0, input.count), theme, input.count, input.avoid);
 }

@@ -11,6 +11,7 @@ export async function POST(request: Request) {
   const body = (await request.json().catch(() => null)) as {
     outputFolder?: unknown;
     compoundKeywords?: unknown;
+    keywording?: unknown;
     upscaleEnabled?: unknown;
     cullingMode?: unknown;
   } | null;

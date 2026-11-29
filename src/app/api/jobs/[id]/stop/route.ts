@@ -1,5 +1,5 @@
 import { getJobRow, toJobView } from "@/lib/db";
-import { requestStop } from "@/lib/runner";
+import { batchWorkInProgress, requestStop } from "@/lib/runner";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,8 +11,8 @@ export async function POST(
   const { id } = await context.params;
   const row = getJobRow(id);
   if (!row) return Response.json({ error: "Batch not found." }, { status: 404 });
-  if (row.status === "running") requestStop(id);
+  if (row.status === "running") await requestStop(id);
   const fresh = getJobRow(id);
   if (!fresh) return Response.json({ error: "Batch not found." }, { status: 404 });
-  return Response.json(toJobView(fresh));
+  return Response.json({ ...toJobView(fresh), finishingStop: fresh.status === "stopped" && batchWorkInProgress(id) });
 }

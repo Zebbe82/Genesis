@@ -1,4 +1,17 @@
 import type { JobImage, JobView } from "./types";
+import { isMidjourneyModel } from "./midjourney";
+
+export function emptyBatchMessage(job: JobView): string {
+  if (job.status === "paused") return "The batch is paused. Saved images will stay in this batch when you resume.";
+  if (job.status === "stopped") return "No images were saved in Genesis before the batch stopped.";
+  if (isMidjourneyModel(job.modelId)) {
+    if (job.status === "failed" || job.generationActivity === "unavailable") return "No MJ image files are available in Genesis. See the batch message and download diagnostics.";
+    if (job.generationActivity === "downloading") return "MJ has completed a job. Downloading its images into Genesis…";
+    if (job.generationActivity === "saving") return "MJ image files received. Saving local previews…";
+    return "Waiting for image files from Midjourney. No local images have been received yet.";
+  }
+  return job.status === "failed" ? "No local images are available. See the batch message." : "No images yet. Waiting for the first generated file.";
+}
 
 export type StageState = "done" | "run" | "wait";
 
@@ -13,15 +26,20 @@ function keywordedImage(image: JobImage): boolean {
 }
 
 export function batchStepTitle(job: JobView): string {
+  if (job.keywordStatus === "awaiting_connection") return "Keywording paused";
+  if (job.status === "paused") return "Batch paused";
+  if (job.status === "running" && job.cullSavedOnly) return "Checking saved images";
+  if (job.status === "stopped" && job.cullSavedOnly && !job.error) return "Saved images checked";
   const keywording = job.pipelineStage === "keyword" || job.keywordStatus === "running";
   const exporting = job.pipelineStage === "export" || Boolean(job.upscale);
   if (keywording && job.keywordStatus !== "done") return "Step 2/3: Bulk Keywording (10x)";
   if (job.upscale && job.upscale.total > 0) {
-    return "Step 3/3: Bulk 4x Upscaling";
+    return "Step 3/3: AI upscaling";
   }
-  if (exporting && job.status !== "done") {
-    return job.upscaleEnabled === false ? "Step 3/3: Exporting JPEGs" : "Step 3/3: Bulk 4x Upscaling";
+  if (exporting) {
+    return job.upscaleEnabled === false ? "Step 3/3: Exporting JPEGs" : "Step 3/3: AI upscaling";
   }
+  if (job.keywordError || job.keywordStatus === "partial" || job.keywordStatus === "failed") return "Delivery incomplete";
   if (job.status === "stopped") return "Batch stopped by user";
   if (job.status === "running") {
     return job.cullingMode === "manual" ? "Step 1/3: Generating for your review" : "Step 1/3: Generating & Culling";
@@ -38,29 +56,33 @@ export function batchStepTitle(job: JobView): string {
   return "Step 1/3: Generating & Culling";
 }
 
-export function batchProgress(job: JobView, folder: string | null): { percent: number; stepTitle: string; stages: StageLine[] } {
+export function batchProgress(job: JobView, folder: string | null): { percent: number; complete: boolean; stepTitle: string; stages: StageLine[] } {
   const target = Math.max(1, job.targetCount);
   const keptImages = job.images.filter((image) => image.verdict === "keep");
   const rejected = job.images.filter((image) => image.verdict === "reject").length;
   const keyworded = keptImages.filter(keywordedImage).length;
-  const upscaled = keptImages.filter((image) => image.agencyReady).length;
-  const saved = upscaled;
-  const rejectNote = rejected > 0 ? ` (${rejected} rejected)` : "";
+  const exported = keptImages.filter((image) => image.agencyReady && image.exportPath && keywordedImage(image) && (job.upscaleEnabled === false || image.upscaleStatus === "done")).length;
+  const upscaled = job.upscaleEnabled === false ? exported : keptImages.filter((image) => image.agencyReady && image.upscaleStatus === "done").length;
+  const saved = exported;
+  const unjudged = job.images.filter((image) => image.verdict === "error" && image.verdictSource === "qa").length;
+  const rejectNote = `${rejected > 0 ? ` (${rejected} rejected)` : ""}${unjudged > 0 ? ` (${unjudged} not judged)` : ""}`;
   const stillGenerating =
     job.status === "running" && (job.pipelineStage === "generate" || !job.pipelineStage);
   const stopped = job.status === "stopped";
-  const generationDone = !stillGenerating && !stopped && job.keptCount >= job.targetCount;
+  const generationDone = !stillGenerating && !stopped && job.status !== "paused" && job.keptCount >= job.targetCount;
   const generationDetail = stopped
-    ? "Batch stopped by user"
+    ? job.cullSavedOnly && !job.error ? "Saved images checked" : "Batch stopped by user"
     : stillGenerating
-      ? `${job.keptCount} / ${job.targetCount} kept${rejectNote} — Generating...`
+      ? `${job.keptCount} / ${job.targetCount} kept${rejectNote} — ${job.cullSavedOnly ? "Checking saved images…" : "Generating..."}`
       : generationDone
         ? `${job.targetCount} / ${job.targetCount} kept — Done`
-        : `${job.keptCount} / ${job.targetCount} kept${rejectNote} — ${job.status === "failed" ? "Stopped" : "Finished"}`;
+        : `${job.keptCount} / ${job.targetCount} kept${rejectNote} — ${job.status === "paused" ? "Paused" : job.status === "failed" ? "Stopped" : "Finished"}`;
 
   let keywordDetail = "Waiting for kept images";
   let keywordState: StageState = "wait";
-  if (job.keywordStatus === "running" && keptImages.length > 0) {
+  if (job.keywordStatus === "awaiting_connection") {
+    keywordDetail = `${keyworded} / ${keptImages.length} keyworded · Waiting for PhotoKeyworder reconnection`;
+  } else if (job.keywordStatus === "running" && keptImages.length > 0) {
     keywordState = "run";
     const current = Math.min(keyworded + 1, Math.max(keptImages.length, 1));
     keywordDetail = `Keywording image ${current} of ${Math.max(keptImages.length, job.targetCount)}...`;
@@ -90,7 +112,7 @@ export function batchProgress(job: JobView, folder: string | null): { percent: n
   }
 
   const place = job.outputFolder || folder || "the destination folder";
-  const saveDenom = keptImages.length || job.targetCount;
+  const saveDenom = Math.max(keptImages.length, job.targetCount);
   const saveState: StageState =
     saved > 0 && keptImages.length > 0 && saved >= keptImages.length ? "done" : saved > 0 ? "run" : "wait";
   const percent = Math.min(
@@ -105,12 +127,19 @@ export function batchProgress(job: JobView, folder: string | null): { percent: n
     ),
   );
 
-  const upscaleTitle = job.upscaleEnabled === false ? "Export JPEGs" : "4x GPU Upscaling";
+  const upscaleTitle = job.upscaleEnabled === false ? "Export JPEGs" : "AI upscale";
+  // A rounded 100% or generation finishing alone does not mean files are delivered.
+  const complete =
+    job.status === "done" && job.pipelineStage === "done" &&
+    job.keywordStatus === "done" && !job.upscale && !job.error && !job.keywordError &&
+    keptImages.length >= target && keyworded === keptImages.length && saved === keptImages.length &&
+    !job.images.some((image) => image.verdict === "pending");
   return {
     percent,
+    complete,
     stepTitle: batchStepTitle(job),
     stages: [
-      { title: "Generation & QA Culling", detail: generationDetail, state: stillGenerating ? "run" : stopped ? "wait" : "done" },
+      { title: job.cullSavedOnly ? "Saved image culling" : job.cullingMode === "manual" ? "Generation (manual culling)" : "Generation & QA Culling", detail: generationDetail, state: stillGenerating ? "run" : generationDone ? "done" : "wait" },
       { title: "PhotoKeyworder Metadata", detail: keywordDetail, state: keywordState },
       { title: upscaleTitle, detail: upscaleDetail, state: upscaleState },
       { title: "Saved to Folder", detail: `${saved} / ${saveDenom} saved to ${place}`, state: saveState },
@@ -122,16 +151,18 @@ export function imageStep(image: JobImage, job: JobView): string | null {
   if (image.verdict !== "keep") return null;
   const kept = job.images.filter((item) => item.verdict === "keep");
   if (!keywordedImage(image)) {
+    if (image.metadataWritePending) return "Keywords saved · Waiting to write JPEG";
+    if (job.keywordStatus === "awaiting_connection") return "Waiting for PhotoKeyworder reconnection";
     if (job.keywordStatus === "running") return "Keywording in progress...";
     return "Waiting for keywords";
   }
-  if (!image.agencyReady) {
+  if (!image.agencyReady || (job.upscaleEnabled && image.upscaleStatus !== "done")) {
     if (job.upscaleEnabled === false) return "Exporting JPEG...";
     const first = kept.find((item) => keywordedImage(item) && !item.agencyReady);
     if (job.upscale && first?.id === image.id) {
-      return job.upscale.done === 0 ? "Preparing 4x upscaler..." : "Upscaling 4x on GPU...";
+      return job.upscale.done === 0 ? "Preparing upscaler..." : "Upscaling image...";
     }
-    return "Preparing 4x upscaler...";
+    return "Preparing upscaler...";
   }
   return "Saved to folder";
 }

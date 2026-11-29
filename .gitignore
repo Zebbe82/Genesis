@@ -25,6 +25,7 @@ desktop/server-bundle/
 desktop/node-runtime/
 desktop/upscaler/
 desktop/server-url.json
+desktop/admin-lab.json
 secrets.json
 
 # misc

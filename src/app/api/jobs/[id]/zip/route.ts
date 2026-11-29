@@ -1,5 +1,6 @@
 import { Readable } from "node:stream";
 import { ZipArchive } from "archiver";
+import { deliveryFilename } from "@/lib/settings";
 import { absoluteImagePath, getImageRow, getJobRow, listImages } from "@/lib/db";
 import {
   DOWNLOAD_NEEDS_KEYWORDS,
@@ -37,7 +38,7 @@ export async function GET(
     } catch {
       return Response.json({ error: DOWNLOAD_NEEDS_UPSCALE }, { status: 409 });
     }
-    const filename = `${String(index + 1).padStart(3, "0")}-${image.style}-${image.requestedRatio.replace(":", "x")}.jpg`;
+    const filename = deliveryFilename(image, index);
     archive.file(absoluteImagePath(rel), { name: filename });
   }
   void archive.finalize();

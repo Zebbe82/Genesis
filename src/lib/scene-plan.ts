@@ -4,8 +4,9 @@ import { conceptOf, conceptsConflict } from "./concepts";
 import { creativeRules, stripPhotoLanguage, type CreativeControls } from "./creative";
 import { dataDir } from "./db";
 import { chatTextFailover, extractJson, isOpenRouterCreditError, openRouterConfigured } from "./openrouter";
-import { assembleThemeScenes, enforceSubject, twistShare } from "./theme-scenes";
+import { assembleThemeScenes, enforceSubject, includeSanta, isArchitectureSceneTheme, sceneFitsTheme, twistShare } from "./theme-scenes";
 import { coreSubject } from "./themes";
+import { peopleVariationGuidance } from "./people-variety";
 import type { Brief } from "./types";
 
 /** Fast text model kept as the last scene-writer fallback. Image models are not used here. */
@@ -178,28 +179,34 @@ export function scenePlannerSystem(variety: number, creative?: CreativeControls,
   const rules = creative ? creativeRules(creative, subject).join(" ") : "";
   const medium =
     style === "illustration"
-      ? "Every scene is a 2D flat vector digital illustration, stylized graphic artwork, not a photograph. Do not mention a camera, a lens, a photograph, photographic lighting, depth of field, or a DSLR. Name the illustrated look in every scene."
+      ? "Scenes will become 2D flat vector digital illustrations. Do not mention a camera, a lens, a photograph, photographic lighting, depth of field, or a DSLR. Describe only the visible subject and action; the app adds the medium."
       : style === "render3d"
-        ? "Every scene is a 3D stylized studio render with modeled geometry, not a real-world photograph. Do not mention a camera, a lens, a photograph, photographic lighting, depth of field, or a DSLR. Name the 3D render look in every scene."
-        : "Subject, action, setting, light, and camera belong to the same moment.";
+        ? "Scenes will become 3D stylized studio renders. Do not mention a camera, a lens, or a photograph. Describe only the visible subject and action; the app adds the medium."
+        : "Describe a visible subject, one action and an essential setting. The app adds photographic style, light and composition.";
   const share = twistShare(variety);
   const lock = roleLockLine(subject, variety);
   const varietyLine =
     variety <= 0.15
-      ? "Classic variety. Every scene is a different authentic commercial picture of this exact theme. Vary the dish, angle, setting, light, and subject so the batch is not one repeated sentence. Zero weird, paradoxical, ironic, or out-of-context twists."
+      ? "Classic variety: distinct authentic scenes and iconic subjects of this category. No absurd or humorous twists."
       : variety < 0.5
-        ? "Varied commercial stock. Use a broader range of realistic settings, activities, and compositions. Every scene stays normal and plausible. No weird, paradoxical, or out-of-context twists. Each scene is distinct."
+        ? "Varied commercial stock: broaden the category's subjects, materials, activities and settings. Keep situations realistic."
         : variety < 0.85
-          ? `Creative variety. Mix about ${Math.round((1 - share) * 100)}% classic commercial scenes with about ${Math.round(share * 100)}% playful, ironic, or humorous situations that are still clearly this theme. Do not replace the theme with an unrelated subject.`
-          : `Weird and paradoxical variety is requested. About ${Math.round(share * 100)}% of scenes may be bold, humorous, ironic, and out of context. Objects must stay physically supported and structurally coherent. The theme must still be recognizable.`;
+          ? `Creative variety: about ${Math.round(share * 100)}% playful, ironic or humorous situations; the rest classic. The category's subject remains the protagonist.`
+          : `Weird / Paradox: about ${Math.round(share * 100)}% absurd, surreal, paradoxical or humorous situations; the rest classic. Swap scale, roles or expectations around the category's subject. Impossible concepts are welcome; depicted objects must remain structurally coherent. Never replace the category with a random everyday activity.`;
   return `Return JSON only. No markdown. {"scenes":["one sentence","another sentence"]}
 Every scene is one coherent commercial microstock picture about the requested theme.
-Every scene must be visually recognizable as the theme, and must contain the theme words because the picture is actually about them.
+Write each scene in English, one sentence of at most 28 words. No preambles, explanations, quality checklists or repeated style instructions.
+The category must be recognizable from the visible main subject without reading a caption. Start with that subject, not a generic person or room.
+Use concrete category-specific objects, people or actions. Saying "for this occasion", "about this topic" or "this is a coherent scene" does not make an unrelated scene relevant.
+If the category is removed from the sentence and the picture remains an ordinary unrelated activity, rewrite the idea.
 ${medium}
 ${varietyLine}
+${style === "illustration" && variety >= 0.85 ? "Use one clear visual paradox in each surreal scene, such as a single scale, setting, or role reversal. Keep the surrounding layout, physical supports and character actions easy to read. Omit a second twist or incidental gimmicks." : ""}
+${style === "illustration" && isArchitectureSceneTheme(subject) ? "Present the interior itself as the main subject, with a readable wall, floor, stairway or window layout. When people are requested, show them naturally using the space and keep enough of the room in view to recognize its design." : ""}
 ${lock}
 Do not repeat a scene listed as already used.
-Never reuse worn-out stock clichés such as gingerbread cookies on a tray, a wreath on a front door, or a generic snowy cabin. Invent a fresh commercial scene with a different location, action, profession, generation, light, and camera angle.
+Iconic stock subjects are welcome. Create variety through different main subjects, actions, materials, settings and visual jokes, not decorative padding.
+${/\bchristmas\b/i.test(subject) ? "Christmas: mix decorated trees, baubles, wreaths, nativity scenes, gingerbread, gifts, markets and Santa Claus. Include Santa Claus in some scenes when people are allowed; use Santa ornaments when No People is requested. Christmas must be the main visible subject. A woman cooking a normal meal 'for Christmas' is off-theme. Creative example: Santa Claus untangling fairy lights around his boots. Paradox example: reindeer seated at Christmas dinner while Santa Claus serves carrots. Use these humorous examples only at the appropriate variety level." : ""}
 ${rules}`.replace(/\n{3,}/g, "\n").trim();
 }
 
@@ -210,7 +217,7 @@ function takeDistinct(scenes: readonly string[], count: number, variety: number,
   for (const scene of scenes) {
     if (chosen.length >= count) break;
     const text = scene.trim();
-    if (!text) continue;
+    if (!text || text.split(/\s+/).length > Math.max(32, theme.split(/\s+/).length + 12) || !sceneFitsTheme(text, theme)) continue;
     const key = text.toLowerCase();
     if (seen.has(key)) continue;
     const concept = conceptOf(text, [theme]);
@@ -244,35 +251,36 @@ export async function planThemeScenes(input: {
   const remembered = rememberedScenes(subject);
   const avoided = [...remembered, ...(input.avoid ?? [])].map((scene) => scene.trim()).filter(Boolean).slice(-60);
   const drafts: string[] = [];
-  if (direction && direction.toLowerCase() !== themeEn.toLowerCase()) drafts.push(`${subject}. ${direction}`);
 
   if (openRouterConfigured() && input.count > 0) {
     const style = input.creative?.visualStyle;
     const clean = (scene: string) => {
+      // Check the model's actual idea before a subject prefix could disguise drift.
+      if (!sceneFitsTheme(scene, subject) || scene.split(/\s+/).length > Math.max(32, subject.split(/\s+/).length + 12)) return "";
       const locked = lock ? enforceSubject(scene, lock) : scene;
       return style === "illustration" || style === "render3d" ? stripPhotoLanguage(locked) : locked;
     };
     const share = Math.max(1, Math.ceil(input.count / SCENE_WRITER_MODELS.length));
     const seed = Math.random().toString(36).slice(2, 10);
     const angles = [
-      "a working profession",
-      "a different generation",
-      "an unusual room or street",
-      "a specific time of day",
-      "a close tool or material",
-      "a wide public place",
-      "a quiet private moment",
-      "a seasonal errand",
+      "different iconic subjects within this category",
+      "different category-specific materials",
+      "different actions directly involving the main subject",
+      "different settings that make this category immediately visible",
+      "a detail of a recognizable category-specific object",
+      "an arrangement of the category's characteristic objects",
+      "a different scale or role, only if the variety level allows it",
+      "a different interaction involving the category's main subject",
     ]
       .sort(() => Math.random() - 0.5)
       .slice(0, 4);
-    const user = `Theme words that must appear in every scene: ${subject}
+    const user = `Visible main subject / category: ${subject}
 Theme label: ${themeIt}
-Mandatory subject and role, repeat it exactly in every scene: ${lock || subject}
+Mandatory subject and role: ${lock || subject}
 Variety: ${variety}
 How many scenes: ${share}
 Creative seed ${seed}. Explore these fresh angles: ${angles.join(", ")}.
-Never repeat worn-out stock clichés: gingerbread cookies on a tray, a wreath hung on a front door, or a generic snowy cabin.
+Write at most 28 words per scene. Keep the category visually obvious, not merely named.
 Optional direction, ignored when empty: ${direction || "none"}
 Creative rules: ${rules || "none"}
 Already used angles, do not repeat: ${avoided.length > 0 ? avoided.join(" | ") : "none"}`;
@@ -284,7 +292,7 @@ Already used angles, do not repeat: ${avoided.length > 0 ? avoided.join(" | ") :
             temperature: sceneTemperature(variety),
             timeoutMs: 45_000,
             system: scenePlannerSystem(variety, input.creative, subject),
-            user,
+            user: [user, peopleVariationGuidance(input.creative)].filter(Boolean).join("\n"),
           }),
         ),
       );
@@ -301,7 +309,7 @@ Already used angles, do not repeat: ${avoided.length > 0 ? avoided.join(" | ") :
   }
 
   const distinct = takeDistinct(drafts, input.count, variety, subject, avoided);
-  const scenes =
+  const selected =
     distinct.length >= input.count
       ? distinct.slice(0, input.count)
       : assembleThemeScenes({
@@ -312,6 +320,7 @@ Already used angles, do not repeat: ${avoided.length > 0 ? avoided.join(" | ") :
           avoid: avoided,
           subjectLock: lock || undefined,
         });
+  const scenes = includeSanta(selected, subject, input.count, avoided);
   rememberScenes(subject, scenes);
   return scenes;
 }
