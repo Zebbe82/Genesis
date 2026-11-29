@@ -271,19 +271,19 @@ async function generateImageOnce(options: {
       method: "POST",
       headers: headers(),
       body: JSON.stringify(body),
-      signal: options.signal ?? AbortSignal.timeout(180_000),
+      // The 3-minute cap holds even when the batch passes its Stop signal.
+      signal: withTimeout(options.signal, 180_000),
     });
   } catch (error) {
-    if (isAbortError(error)) throw error;
-    throw new TransientProviderError(error instanceof Error ? error.message : "network");
+    throw networkFailure(error, options.signal);
   }
 
   if (!response.ok) {
-    const detail = redactSecrets(await response.text());
+    const detail = redactSecrets(await response.text().catch((error) => { throw networkFailure(error, options.signal); }));
     throwOpenRouterFailure(response.status, detail, "Generation");
   }
 
-  const payload = (await response.json()) as {
+  const payload = (await response.json().catch((error) => { throw networkFailure(error, options.signal); })) as {
     error?: { message?: string };
     data?: { b64_json?: string; url?: string }[];
   };
@@ -291,13 +291,29 @@ async function generateImageOnce(options: {
   const item = payload.data?.[0];
   if (item?.b64_json) return Buffer.from(item.b64_json, "base64");
   if (item?.url) {
-    const downloaded = await fetch(item.url, {
-      signal: AbortSignal.timeout(60_000),
-    });
-    if (!downloaded.ok) throw new TransientProviderError("The image download failed");
-    return Buffer.from(await downloaded.arrayBuffer());
+    try {
+      const downloaded = await fetch(item.url, { signal: withTimeout(options.signal, 60_000) });
+      if (!downloaded.ok) throw new TransientProviderError("The image download failed");
+      return Buffer.from(await downloaded.arrayBuffer());
+    } catch (error) {
+      throw networkFailure(error, options.signal);
+    }
   }
   throw new TransientProviderError("OpenRouter returned no image");
+}
+
+function withTimeout(signal: AbortSignal | undefined, ms: number): AbortSignal {
+  const timeout = AbortSignal.timeout(ms);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+/** A Stop stays an abort; a timeout or a dropped connection is worth another try. */
+function networkFailure(error: unknown, signal: AbortSignal | undefined): Error {
+  if (signal?.aborted || isAbortError(error)) {
+    return error instanceof Error ? error : new DOMException("Aborted", "AbortError");
+  }
+  if (error instanceof TransientProviderError) return error;
+  return new TransientProviderError(error instanceof Error ? error.message : "network");
 }
 
 export async function generateImage(options: {
@@ -306,6 +322,7 @@ export async function generateImage(options: {
   aspectRatio: string;
   quality?: string;
   signal?: AbortSignal;
+  onDiagnostic?: (level: "INFO" | "WARN" | "ERROR", message: string) => void;
 }): Promise<Buffer> {
   const requestedAspect = explicitAspectRatio(options.aspectRatio);
   const chain = [options.modelId, ...IMAGE_FAILOVER_MODELS.filter((id) => id !== options.modelId)];
@@ -319,12 +336,20 @@ export async function generateImage(options: {
     const quality = useRequested || !model ? options.quality : model.quality;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        return await generateImageOnce({ ...options, modelId, aspectRatio, quality });
+        const image = await generateImageOnce({ ...options, modelId, aspectRatio, quality });
+        if (modelId !== options.modelId) {
+          options.onDiagnostic?.("WARN", `Generated with failover model ${modelId} instead of ${options.modelId}.`);
+        }
+        return image;
       } catch (error) {
-        if (isAbortError(error) || isOpenRouterCreditError(error)) throw error;
-        const message = error instanceof Error ? error.message : "";
-        if (/\b401\b|\b403\b/.test(message)) throw error;
-        if (attempt < 2) await sleep(providerBackoffMs(attempt));
+        // Only temporary provider failures are retried. A rejected prompt, a
+        // missing model or a key problem would fail (and may bill) again.
+        if (options.signal?.aborted || !(error instanceof TransientProviderError)) throw error;
+        options.onDiagnostic?.("WARN", `${modelId} attempt ${attempt + 1}: ${error.message.slice(0, 200)}`);
+        if (attempt < 2) {
+          await sleep(providerBackoffMs(attempt));
+          options.signal?.throwIfAborted();
+        }
       }
     }
   }
