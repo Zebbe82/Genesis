@@ -61,7 +61,6 @@ import {
   imageRetryDelayMs,
   providerBackoffMs,
   openRouterAuthFailure,
-  IMAGE_FAILOVER_MODELS,
   generateImage,
   openRouterCreditMessage,
 } from "../src/lib/openrouter";
@@ -1156,7 +1155,6 @@ for (const removedId of [
 ]) {
   assert.equal(getModel(removedId), undefined);
   assert.equal(resolveModelId(removedId), DEFAULT_MODEL_ID);
-  assert.equal(IMAGE_FAILOVER_MODELS.some((id) => id === removedId), false);
 }
 assert.deepEqual(MODELS.map((model) => model.id), [
   "openai/gpt-image-2.5-sunburst", "qwen/qwen-image-2.1-turbo", "qwen/qwen-image-3",
@@ -1428,9 +1426,6 @@ for (const model of MODELS) {
   assert.equal(model.aspectRatios.includes("auto"), false);
   assert.equal(model.aspectRatios.some((ratio) => ratio.includes(".")), false);
   assert.ok(model.speed === "Fast" || model.speed === "Medium" || model.speed === "Slow");
-}
-for (const id of IMAGE_FAILOVER_MODELS) {
-  assert.ok(getModel(id), id);
 }
 assert.equal(formatUsd(0.009), "$0.009");
 assert.equal(formatUsd(0.015), "$0.015");
@@ -2051,6 +2046,25 @@ async function main() {
   );
   assert.equal(path.dirname(published), path.resolve(exportDir));
   assert.equal(path.basename(published), "001-christmas-market.jpg");
+  // A file can appear after Genesis has picked a name and before the actual copy.
+  const contested = path.join(exportDir, "002-christmas-market.jpg");
+  const copy = fs.copyFileSync;
+  let injectedCollision = false;
+  fs.copyFileSync = (source, dest, flags) => {
+    if (dest === contested && !injectedCollision) {
+      injectedCollision = true;
+      fs.writeFileSync(contested, "other application");
+    }
+    copy(source, dest, flags);
+  };
+  try {
+    const alternate = publishAgencyJpeg(sourceJpeg, path.basename(contested));
+    assert.equal(fs.readFileSync(contested, "utf8"), "other application");
+    assert.equal(path.basename(alternate), "002-christmas-market-2.jpg");
+    assert.equal(fs.readFileSync(alternate, "utf8"), "jpeg");
+  } finally {
+    fs.copyFileSync = copy;
+  }
   fs.writeFileSync(
     path.join(dir, "settings.json"),
     JSON.stringify({ outputFolder: gone, compoundKeywords: false }),

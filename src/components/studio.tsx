@@ -1082,6 +1082,7 @@ function diagnosticsMessage(job: JobView): string {
   if (job.status === "stopped") {
     if (job.cullSavedOnly && !job.error) return "Genesis checked the saved images. Generation is still stopped.";
     if (job.cullSavedOnly && job.error !== USER_STOP_MESSAGE) return "Genesis could not check every saved image. Images without a verdict are marked Not judged.";
+    if (job.error && job.error !== USER_STOP_MESSAGE) return job.error;
     return "You stopped this batch. Any images already saved are still available here.";
   }
   if (job.status === "running") {

@@ -1,5 +1,6 @@
 import type { JobImage, JobView } from "./types";
 import { isMidjourneyModel } from "./midjourney";
+import { USER_STOP_MESSAGE } from "./user-messages";
 
 export function emptyBatchMessage(job: JobView): string {
   if (job.status === "paused") return "The batch is paused. Saved images will stay in this batch when you resume.";
@@ -40,7 +41,7 @@ export function batchStepTitle(job: JobView): string {
     return job.upscaleEnabled === false ? "Step 3/3: Exporting JPEGs" : "Step 3/3: AI upscaling";
   }
   if (job.keywordError || job.keywordStatus === "partial" || job.keywordStatus === "failed") return "Delivery incomplete";
-  if (job.status === "stopped") return "Batch stopped by user";
+  if (job.status === "stopped") return job.error === USER_STOP_MESSAGE ? "Batch stopped by user" : "Batch stopped";
   if (job.status === "running") {
     return job.cullingMode === "manual" ? "Step 1/3: Generating for your review" : "Step 1/3: Generating & Culling";
   }
@@ -71,7 +72,7 @@ export function batchProgress(job: JobView, folder: string | null): { percent: n
   const stopped = job.status === "stopped";
   const generationDone = !stillGenerating && !stopped && job.status !== "paused" && job.keptCount >= job.targetCount;
   const generationDetail = stopped
-    ? job.cullSavedOnly && !job.error ? "Saved images checked" : "Batch stopped by user"
+    ? job.cullSavedOnly && !job.error ? "Saved images checked" : batchStepTitle(job)
     : stillGenerating
       ? `${job.keptCount} / ${job.targetCount} kept${rejectNote} — ${job.cullSavedOnly ? "Checking saved images…" : "Generating..."}`
       : generationDone

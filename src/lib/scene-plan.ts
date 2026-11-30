@@ -240,7 +240,9 @@ export async function planThemeScenes(input: {
   variety: number;
   creative?: CreativeControls;
   avoid?: readonly string[];
+  signal?: AbortSignal;
 }): Promise<string[]> {
+  input.signal?.throwIfAborted();
   const themeEn = input.brief.themeEn.trim() || input.brief.themeIt.trim() || "the subject";
   const themeIt = input.brief.themeIt.trim() || themeEn;
   const variety = Number.isFinite(input.variety) ? Math.min(1, Math.max(0, input.variety)) : 1;
@@ -291,11 +293,13 @@ Already used angles, do not repeat: ${avoided.length > 0 ? avoided.join(" | ") :
             models: [model, ...SCENE_WRITER_FALLBACKS],
             temperature: sceneTemperature(variety),
             timeoutMs: 45_000,
+            signal: input.signal,
             system: scenePlannerSystem(variety, input.creative, subject),
             user: [user, peopleVariationGuidance(input.creative)].filter(Boolean).join("\n"),
           }),
         ),
       );
+      input.signal?.throwIfAborted();
       const credit = settled.find((item) => item.status === "rejected" && isOpenRouterCreditError(item.reason));
       if (credit?.status === "rejected") throw credit.reason;
       drafts.push(
@@ -304,6 +308,7 @@ Already used angles, do not repeat: ${avoided.length > 0 ? avoided.join(" | ") :
         ),
       );
     } catch (error) {
+      input.signal?.throwIfAborted();
       if (isOpenRouterCreditError(error)) throw error;
     }
   }

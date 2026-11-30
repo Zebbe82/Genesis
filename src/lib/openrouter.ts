@@ -1,7 +1,8 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { readOpenRouterAccounting, type AccountingObserver } from "./openrouter-accounting";
-import { CHAT_MODEL, PEOPLE_CULL_CHAIN, cullChainFor, getModel } from "./models";
+import { CHAT_MODEL, PEOPLE_CULL_CHAIN, cullChainFor } from "./models";
 import { redactSecrets } from "./redact";
-import { explicitAspectRatio, nearestRatio } from "./ratios";
+import { explicitAspectRatio } from "./ratios";
 import { OPENROUTER_CREDIT_MESSAGE } from "./user-messages";
 
 export { OPENROUTER_CREDIT_MESSAGE } from "./user-messages";
@@ -94,12 +95,6 @@ type ChatContent =
       | { type: "text"; text: string }
       | { type: "image_url"; image_url: { url: string; detail?: "high" | "low" | "auto" } }
     >;
-
-/** Cheap models still in the lineup. Each retry uses that model's own aspect ratios. */
-export const IMAGE_FAILOVER_MODELS = [
-  "openai/gpt-image-2.5-sunburst",
-  "qwen/qwen-image-2.1-turbo",
-] as const;
 
 /** Planning and metadata failover. QA itself uses cullChainFor, which depends on people. */
 export const VISION_MODEL_CHAIN = [...PEOPLE_CULL_CHAIN, "google/gemini-3.1-flash-lite"] as const;
@@ -202,9 +197,11 @@ export async function chatTextFailover(
   let last: unknown = null;
   for (const model of models) {
     for (let attempt = 0; attempt < 3; attempt += 1) {
+      options.signal?.throwIfAborted();
       try {
         return await chatText({ ...options, model });
       } catch (error) {
+        options.signal?.throwIfAborted();
         if (isOpenRouterCreditError(error) || isAbortError(error)) throw error;
         const message = error instanceof Error ? error.message : "";
         if (/\b401\b|\b403\b/.test(message)) throw error;
@@ -214,7 +211,7 @@ export async function chatTextFailover(
           error instanceof TypeError ||
           /429|500|502|503|504|empty|timeout|network|fetch/i.test(message);
         if (attempt < 2 && transient) {
-          await sleep(providerBackoffMs(attempt));
+          await sleep(providerBackoffMs(attempt), undefined, { signal: options.signal });
           continue;
         }
         break;
@@ -223,10 +220,6 @@ export async function chatTextFailover(
   }
   if (last instanceof Error && !/\{/.test(last.message)) throw last;
   throw new Error(TEMPORARY_PROVIDER_MESSAGE);
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** Wait after an image 429. Header wins when it parses; otherwise 2s, 4s, 8s, 16s, capped at 30s. */
@@ -248,87 +241,111 @@ export function imageRetryDelayMs(
   return Math.min(cap, 2_000 * 2 ** Math.max(0, attempt));
 }
 
-async function generateImageOnce(options: {
-  modelId: string;
-  prompt: string;
-  aspectRatio: string;
-  quality?: string;
-  signal?: AbortSignal;
-}): Promise<Buffer> {
-  const body: Record<string, unknown> = {
-    model: options.modelId,
-    prompt: options.prompt,
-    aspect_ratio: options.aspectRatio,
-    n: 1,
-  };
-  if (options.quality && options.quality.toLowerCase() !== "auto") {
-    body.quality = options.quality;
+export class OpenRouterImageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "OpenRouterImageError";
   }
-
-  let response: Response;
-  try {
-    response = await fetch(`${API}/images`, {
-      method: "POST",
-      headers: headers(),
-      body: JSON.stringify(body),
-      signal: options.signal ?? AbortSignal.timeout(180_000),
-    });
-  } catch (error) {
-    if (isAbortError(error)) throw error;
-    throw new TransientProviderError(error instanceof Error ? error.message : "network");
-  }
-
-  if (!response.ok) {
-    const detail = redactSecrets(await response.text());
-    throwOpenRouterFailure(response.status, detail, "Generation");
-  }
-
-  const payload = (await response.json()) as {
-    error?: { message?: string };
-    data?: { b64_json?: string; url?: string }[];
-  };
-  if (payload.error?.message) throwOpenRouterFailure(200, redactSecrets(payload.error.message), "Generation");
-  const item = payload.data?.[0];
-  if (item?.b64_json) return Buffer.from(item.b64_json, "base64");
-  if (item?.url) {
-    const downloaded = await fetch(item.url, {
-      signal: AbortSignal.timeout(60_000),
-    });
-    if (!downloaded.ok) throw new TransientProviderError("The image download failed");
-    return Buffer.from(await downloaded.arrayBuffer());
-  }
-  throw new TransientProviderError("OpenRouter returned no image");
 }
 
-export async function generateImage(options: {
+const IMAGE_GENERATION_TIMEOUT = 180_000;
+const IMAGE_DOWNLOAD_TIMEOUT = 60_000;
+const IMAGE_REQUEST_ATTEMPTS = 3;
+
+type ImageGeneration = {
   modelId: string;
   prompt: string;
   aspectRatio: string;
   quality?: string;
   signal?: AbortSignal;
-}): Promise<Buffer> {
-  const requestedAspect = explicitAspectRatio(options.aspectRatio);
-  const chain = [options.modelId, ...IMAGE_FAILOVER_MODELS.filter((id) => id !== options.modelId)];
-  for (const modelId of chain) {
-    const model = getModel(modelId);
-    const useRequested = modelId === options.modelId || !model;
-    const aspectRatio =
-      useRequested || !model
-        ? requestedAspect
-        : explicitAspectRatio(nearestRatio(requestedAspect, model.aspectRatios));
-    const quality = useRequested || !model ? options.quality : model.quality;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        return await generateImageOnce({ ...options, modelId, aspectRatio, quality });
-      } catch (error) {
-        if (isAbortError(error) || isOpenRouterCreditError(error)) throw error;
-        const message = error instanceof Error ? error.message : "";
-        if (/\b401\b|\b403\b/.test(message)) throw error;
-        if (attempt < 2) await sleep(providerBackoffMs(attempt));
+};
+
+async function requestImage(body: string, stop?: AbortSignal): Promise<
+  { image: { b64_json?: string; url?: string } } | { retryAfter: string | null }
+> {
+  const timeout = AbortSignal.timeout(IMAGE_GENERATION_TIMEOUT);
+  const signal = stop ? AbortSignal.any([stop, timeout]) : timeout;
+  stop?.throwIfAborted();
+  try {
+    const response = await fetch(`${API}/images`, {
+      method: "POST", headers: headers(), body, signal, redirect: "error",
+    });
+    const raw = await response.text();
+    signal.throwIfAborted();
+    if (!response.ok && openRouterCreditMessage(response.status, raw)) throw new OpenRouterCreditError();
+    if (response.status === 429) return { retryAfter: response.headers.get("retry-after") };
+    if (!response.ok) {
+      throw new OpenRouterImageError(response.status >= 500
+        ? `OpenRouter returned HTTP ${response.status}. Check your OpenRouter activity before resuming.`
+        : `OpenRouter rejected the image request (HTTP ${response.status}).`);
+    }
+    const payload = JSON.parse(raw) as { error?: { message?: string }; data?: { b64_json?: string; url?: string }[] } | null;
+    if (typeof payload?.error?.message === "string" && openRouterCreditMessage(200, payload.error.message)) {
+      throw new OpenRouterCreditError();
+    }
+    const image = payload?.data?.[0];
+    if (!image?.b64_json && !image?.url) {
+      throw new OpenRouterImageError("OpenRouter did not return an image. Check your OpenRouter activity before resuming.");
+    }
+    return { image };
+  } catch (error) {
+    stop?.throwIfAborted();
+    if (isOpenRouterCreditError(error) || error instanceof OpenRouterImageError) throw error;
+    throw new OpenRouterImageError(timeout.aborted
+      ? "OpenRouter image generation timed out after 3 minutes. Check your OpenRouter activity before resuming."
+      : "The OpenRouter image request did not complete. Check your OpenRouter activity before resuming.");
+  }
+}
+
+/** Once a generation succeeds, only retry retrieval of that result. */
+async function downloadGeneratedImage(url: string, stop?: AbortSignal): Promise<Buffer> {
+  const timeout = AbortSignal.timeout(IMAGE_DOWNLOAD_TIMEOUT);
+  const limit = stop ? AbortSignal.any([stop, timeout]) : timeout;
+  for (let attempt = 0; attempt < IMAGE_REQUEST_ATTEMPTS; attempt += 1) {
+    stop?.throwIfAborted();
+    if (limit.aborted) break;
+    const signal = AbortSignal.any([limit, AbortSignal.timeout(20_000)]);
+    try {
+      const response = await fetch(url, { signal });
+      if (response.ok) {
+        const bytes = Buffer.from(await response.arrayBuffer());
+        limit.throwIfAborted();
+        if (bytes.length > 0) return bytes;
+      } else {
+        void response.body?.cancel().catch(() => undefined);
+        if (!isTransientProviderStatus(response.status)) break;
       }
+    } catch {
+      stop?.throwIfAborted();
+    }
+    if (attempt + 1 < IMAGE_REQUEST_ATTEMPTS && !limit.aborted) {
+      await sleep(providerBackoffMs(attempt), undefined, { signal: limit }).catch((error) => {
+        if (!limit.aborted) throw error;
+      });
     }
   }
-  throw new Error(TEMPORARY_PROVIDER_MESSAGE);
+  stop?.throwIfAborted();
+  throw new OpenRouterImageError("OpenRouter generated the image, but Genesis could not download it. Check your OpenRouter activity before resuming.");
+}
+
+export async function generateImage(options: ImageGeneration): Promise<Buffer> {
+  const body = JSON.stringify({
+    model: options.modelId, prompt: options.prompt, aspect_ratio: explicitAspectRatio(options.aspectRatio), n: 1,
+    ...(options.quality && options.quality.toLowerCase() !== "auto" ? { quality: options.quality } : {}),
+  });
+  for (let attempt = 0; attempt < IMAGE_REQUEST_ATTEMPTS; attempt += 1) {
+    const result = await requestImage(body, options.signal);
+    if ("image" in result) {
+      const image = result.image;
+      if (typeof image.b64_json === "string" && image.b64_json) return Buffer.from(image.b64_json, "base64");
+      if (typeof image.url === "string" && image.url) return downloadGeneratedImage(image.url, options.signal);
+      throw new OpenRouterImageError("OpenRouter returned an unusable image. Check your OpenRouter activity before resuming.");
+    }
+    if (attempt + 1 < IMAGE_REQUEST_ATTEMPTS) {
+      await sleep(imageRetryDelayMs(result.retryAfter, attempt), undefined, { signal: options.signal });
+    }
+  }
+  throw new OpenRouterImageError("OpenRouter is rate limiting this model. Wait a moment, then resume the batch.");
 }
 
 export class OpenRouterCreditError extends Error {

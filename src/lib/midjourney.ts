@@ -437,7 +437,8 @@ export type MidjourneyLink = {
   needsSignIn?: boolean;
 };
 
-export async function refreshMidjourneyLink(maxAgeMs = 10_000): Promise<MidjourneyLink> {
+export async function refreshMidjourneyLink(maxAgeMs = 10_000, signal?: AbortSignal): Promise<MidjourneyLink> {
+  signal?.throwIfAborted();
   if (!midjourneyBridgeConfigured()) {
     connectionCache = { at: Date.now(), connected: false, ready: false };
     return { connected: false, ready: false };
@@ -447,7 +448,8 @@ export async function refreshMidjourneyLink(maxAgeMs = 10_000): Promise<Midjourn
     return connectionCache;
   }
   try {
-    const payload = await bridgeFetch("/session");
+    const payload = await bridgeFetch("/session", { signal });
+    signal?.throwIfAborted();
     const connected = payload.connected === true;
     const ready = payload.ready === true || connected;
     const runtime: MidjourneyRuntime = { gate: false };
@@ -464,13 +466,14 @@ export async function refreshMidjourneyLink(maxAgeMs = 10_000): Promise<Midjourn
     connectionCache = { at: Date.now(), runtime, ...link };
     return link;
   } catch {
+    signal?.throwIfAborted();
     connectionCache = { at: Date.now(), connected: false, ready: false };
     return { connected: false, ready: false };
   }
 }
 
-export async function refreshMidjourneyConnection(maxAgeMs = 10_000): Promise<boolean> {
-  return (await refreshMidjourneyLink(maxAgeMs)).ready;
+export async function refreshMidjourneyConnection(maxAgeMs = 10_000, signal?: AbortSignal): Promise<boolean> {
+  return (await refreshMidjourneyLink(maxAgeMs, signal)).ready;
 }
 
 export function markMidjourneyDisconnected(): void {
@@ -487,7 +490,7 @@ export async function requestMidjourneyImages(input: {
   onDiagnostic?: (level: "INFO" | "WARN" | "ERROR", message: string) => void;
   onProgress?: (activity: GenerationActivity) => void;
 }): Promise<Buffer[]> {
-  const link = await refreshMidjourneyLink(0);
+  const link = await refreshMidjourneyLink(0, input.signal);
   if (link.verificationRequired) throw new MidjourneySessionError(MJ_VERIFICATION_REQUIRED);
   if (!midjourneyBridgeConfigured() || (!link.ready && !link.verificationPending)) {
     markMidjourneyDisconnected();

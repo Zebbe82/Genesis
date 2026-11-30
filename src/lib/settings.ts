@@ -143,16 +143,19 @@ export function publishAgencyJpeg(sourcePath: string, filename: string, folder =
   }
   // This is the user's runtime export destination, not a bundled asset directory.
   const root = path.resolve(/* turbopackIgnore: true */ folder);
-  let dest = path.resolve(root, filename);
-  if (!dest.startsWith(root + path.sep)) {
+  const requested = path.resolve(root, filename);
+  if (path.dirname(requested) !== root || path.extname(requested).toLowerCase() !== ".jpg") {
     throw new Error("Invalid file name. The small JPEG is not the agency file.");
   }
-  let suffix = 2;
-  while (fs.existsSync(dest)) {
-    const stamped = filename.replace(/\.jpg$/i, `-${suffix}.jpg`);
-    dest = path.resolve(root, stamped);
-    suffix += 1;
+  const { name, ext } = path.parse(requested);
+  let dest = requested;
+  for (let suffix = 2; ; suffix += 1) {
+    try {
+      fs.copyFileSync(sourcePath, dest, fs.constants.COPYFILE_EXCL);
+      return dest;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      dest = path.join(root, `${name}-${suffix}${ext}`);
+    }
   }
-  fs.copyFileSync(sourcePath, dest);
-  return dest;
 }

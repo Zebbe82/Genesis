@@ -22,7 +22,7 @@ npm install
 npm run dev
 ```
 
-The dev server listens on `0.0.0.0:4317`. For a normal desktop run, keys come from the on-screen form, not from the environment. `.env.local` is only a convenience while developing.
+The development and production scripts listen on `127.0.0.1:4317`. Open `http://127.0.0.1:4317` directly in the browser to start a local session. Electron creates its own session for the desktop window and authenticates its local bridge calls. For desktop use, enter the provider keys in Connections. The development server also supports `.env.local`.
 
 Jobs and the SQLite database live in `data/` (`data/lotto.db`), or in `LOTTO_DATA_DIR` when the desktop shell sets it. That folder is gitignored.
 

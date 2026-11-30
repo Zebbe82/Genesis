@@ -73,7 +73,7 @@ import {
 } from "./midjourney";
 import { PRIMARY_CULL_MODEL, getModel } from "./models";
 import { writeStockMetadata } from "./metadata";
-import { OPENROUTER_CREDIT_MESSAGE, isOpenRouterCreditError, openRouterConfigured, openRouterKeyRejection } from "./openrouter";
+import { OPENROUTER_CREDIT_MESSAGE, OpenRouterImageError, isOpenRouterCreditError, openRouterConfigured, openRouterKeyRejection } from "./openrouter";
 import {
   keywordImage,
   PHOTOKEYWORDER_CREDIT_MESSAGE,
@@ -110,6 +110,8 @@ const globalRun = globalThis as unknown as {
   __lottoKeywording?: Set<string>;
   __lottoResuming?: Set<string>;
   __lottoDeliveryTails?: Map<string, Promise<void>>;
+  __lottoControllers?: Map<string, { generation: AbortController; qa: AbortController }>;
+  __lottoJobWake?: Map<string, () => void>;
 };
 
 function runningSet(): Set<string> {
@@ -186,9 +188,8 @@ export { STOPPED_QA_REASON, USER_STOP_MESSAGE } from "./user-messages";
 
 export const JUDGING_REASON = "Judging QA...";
 
-const abortControllers = new Map<string, AbortController>();
-const qaAbortControllers = new Map<string, AbortController>();
-const jobWake = new Map<string, () => void>();
+const controllers = globalRun.__lottoControllers ??= new Map();
+const jobWake = globalRun.__lottoJobWake ??= new Map();
 
 function wakeJob(jobId: string): void {
   jobWake.get(jobId)?.();
@@ -197,8 +198,9 @@ function wakeJob(jobId: string): void {
 export function requestStop(jobId: string): Promise<void> {
   const row = getJobRow(jobId);
   if (row?.status !== "running") return Promise.resolve();
-  abortControllers.get(jobId)?.abort();
-  qaAbortControllers.get(jobId)?.abort();
+  const active = controllers.get(jobId);
+  active?.generation.abort();
+  active?.qa.abort();
   if (!row.lab_sample) rejectPendingImages(jobId, STOPPED_QA_REASON);
   const deliver = !row.cull_saved_only && !manualCull(row) && row.kept_count > 0;
   updateJob(jobId, {
@@ -704,7 +706,7 @@ async function settleDelivery(jobId: string): Promise<void> {
   });
 }
 
-async function extendPlan(row: JobRow): Promise<boolean> {
+async function extendPlan(row: JobRow, signal: AbortSignal): Promise<boolean> {
   const plan = readPlan(row);
   if (plan.length >= row.safety_cap) return false;
   const variety = plan.find((slot) => typeof slot.variety === "number")?.variety ?? 0;
@@ -726,11 +728,14 @@ async function extendPlan(row: JobRow): Promise<boolean> {
       count,
       variety,
       creative,
+      signal,
       avoid: plan.map((slot) => slot.prompt.split(/Camera:|Composition:/i)[0]?.trim().slice(0, 220) ?? slot.prompt.slice(0, 220)),
     });
   } catch (error) {
+    signal.throwIfAborted();
     if (isOpenRouterCreditError(error)) throw error;
   }
+  signal.throwIfAborted();
   const extra = buildPlan({
     brief,
     modelId: row.model_id,
@@ -826,11 +831,14 @@ export function kickJob(jobId: string): void {
   const running = runningSet();
   if (running.has(jobId)) return;
   running.add(jobId);
-  void runJob(jobId).catch(async (error) => {
+  const work = { generation: new AbortController(), qa: new AbortController() };
+  controllers.set(jobId, work);
+  void runJob(jobId, work.generation, work.qa).catch(async (error) => {
     if (jobStopped(jobId)) await finishStoppedJob(jobId);
     else if (isOpenRouterCreditError(error)) pauseForCredits(jobId);
     else updateJob(jobId, { status: "failed", error: clientError(error, "Batch could not continue.") });
   }).finally(() => {
+    controllers.delete(jobId);
     running.delete(jobId);
     void reconcileQaCosts("batch", jobId).then((costs) => {
       if (costs.requestCount) logBatch(jobId, costs.complete ? "INFO" : "WARN",
@@ -866,7 +874,7 @@ export function resumeInterruptedJobs(): void {
 }
 
 /** Fresh scenes are written inside the job so Start Batch can open at once. */
-async function primeCreativeScenes(row: JobRow): Promise<void> {
+async function primeCreativeScenes(row: JobRow, signal: AbortSignal): Promise<void> {
   if (!openRouterConfigured()) return;
   const plan = readPlan(row);
   const variety = plan.find((slot) => typeof slot.variety === "number")?.variety ?? 0;
@@ -887,8 +895,10 @@ async function primeCreativeScenes(row: JobRow): Promise<void> {
     count,
     variety,
     creative,
+    signal,
     avoid: plan.map((slot) => slot.prompt.slice(0, 180)),
   });
+  signal.throwIfAborted();
   if (scenes.length < 1) return;
   const next = buildPlan({
     brief,
@@ -901,7 +911,7 @@ async function primeCreativeScenes(row: JobRow): Promise<void> {
   if (next.length > 0) savePlan(row.id, next);
 }
 
-async function runJob(jobId: string): Promise<void> {
+async function runJob(jobId: string, genAbort: AbortController, qaAbort: AbortController): Promise<void> {
   const opening = getJobRow(jobId);
   if (!opening || opening.status !== "running") return;
   const cullOnly = opening.cull_saved_only === 1;
@@ -914,7 +924,7 @@ async function runJob(jobId: string): Promise<void> {
     return;
   }
   try {
-    if (!cullOnly && opening.attempt_count === 0 && listPendingMidjourneyJobs(jobId).length === 0) await primeCreativeScenes(opening);
+    if (!cullOnly && opening.attempt_count === 0 && listPendingMidjourneyJobs(jobId).length === 0) await primeCreativeScenes(opening, genAbort.signal);
   } catch (error) {
     if (jobStopped(jobId)) { await finishStoppedJob(jobId); return; }
     if (isOpenRouterCreditError(error)) {
@@ -923,17 +933,14 @@ async function runJob(jobId: string): Promise<void> {
     }
   }
 
+  genAbort.signal.throwIfAborted();
   const ready = getJobRow(jobId);
   if (!ready || ready.status !== "running") return;
-  if (jobStopped(jobId)) {
-    await finishStoppedJob(jobId);
-    return;
-  }
   if (ready.simulation) {
     updateJob(jobId, { status: "failed", error: "This batch cannot continue." });
     return;
   }
-  if (!cullOnly && isMidjourneyModel(ready.model_id)) await refreshMidjourneyConnection(0);
+  if (!cullOnly && isMidjourneyModel(ready.model_id)) await refreshMidjourneyConnection(0, genAbort.signal);
   const provider = providerForModel(ready.model_id);
   if (!cullOnly && (!provider || (!isMidjourneyModel(ready.model_id) && !provider.configured()))) {
     updateJob(jobId, {
@@ -957,18 +964,8 @@ async function runJob(jobId: string): Promise<void> {
     return;
   }
 
-  const genAbort = new AbortController();
-  const qaAbort = new AbortController();
-  abortControllers.set(jobId, genAbort);
-  qaAbortControllers.set(jobId, qaAbort);
-
   if (isMidjourneyModel(ready.model_id)) {
-    try {
-      await runMidjourneyBatch(jobId, generationProvider, genAbort, qaAbort);
-    } finally {
-      if (abortControllers.get(jobId) === genAbort) abortControllers.delete(jobId);
-      if (qaAbortControllers.get(jobId) === qaAbort) qaAbortControllers.delete(jobId);
-    }
+    await runMidjourneyBatch(jobId, generationProvider, genAbort, qaAbort);
     return;
   }
 
@@ -978,6 +975,7 @@ async function runJob(jobId: string): Promise<void> {
   let qaStop = false;
   let consecutiveQaFailures = 0;
   let lastError = "";
+  let generationFailure: string | null = null;
   let inFlightGen = 0;
   let inFlightQa = 0;
   let pendingWake = false;
@@ -1110,6 +1108,7 @@ async function runJob(jobId: string): Promise<void> {
         if (attempt.error || !attempt.jpeg || !attempt.relative) {
           consecutiveErrors += 1;
           lastError = attempt.error ?? "Generation failed";
+          if (attempt.stopGeneration) generationFailure ??= lastError;
           insertImage({
             id: attempt.id,
             jobId,
@@ -1186,7 +1185,7 @@ async function runJob(jobId: string): Promise<void> {
   }
 
   function launch(): void {
-    if (qaStop || creditStop || jobStopped(jobId)) return;
+    if (qaStop || creditStop || generationFailure || jobStopped(jobId)) return;
     if (checkingSaved) {
       const current = getJobRow(jobId);
       if (!current || current.status !== "running") return;
@@ -1227,7 +1226,7 @@ async function runJob(jobId: string): Promise<void> {
   }
 
   try {
-    while (!creditStop && !qaStop && !jobStopped(jobId)) {
+    while (!creditStop && !qaStop && !generationFailure && !jobStopped(jobId)) {
       const fresh = getJobRow(jobId);
       if (!fresh || fresh.status !== "running") break;
       if (consecutiveErrors >= 3 && inFlightGen === 0 && inFlightQa === 0) break;
@@ -1239,7 +1238,7 @@ async function runJob(jobId: string): Promise<void> {
       if (inFlightGen === 0 && inFlightQa === 0 && needMore) {
         let extended = false;
         try {
-          extended = extensions < 40 && (await extendPlan(fresh));
+          extended = extensions < 40 && (await extendPlan(fresh, genAbort.signal));
         } catch (error) {
           if (isOpenRouterCreditError(error)) {
             creditStop = true;
@@ -1260,8 +1259,6 @@ async function runJob(jobId: string): Promise<void> {
       await waitTurn();
     }
   } finally {
-    if (abortControllers.get(jobId) === genAbort) abortControllers.delete(jobId);
-    if (qaAbortControllers.get(jobId) === qaAbort) qaAbortControllers.delete(jobId);
     if (jobWake.get(jobId) === notify) jobWake.delete(jobId);
   }
 
@@ -1280,6 +1277,10 @@ async function runJob(jobId: string): Promise<void> {
     return;
   }
   const finished = getJobRow(jobId);
+  if (generationFailure && finished && finished.kept_count < finished.target_count) {
+    updateJob(jobId, { status: "stopped", error: generationFailure, pipelineStage: "generate" });
+    return;
+  }
   if ((qaStop || consecutiveErrors >= 3) && finished && finished.kept_count < finished.target_count) {
     updateJob(jobId, {
       status: "failed",
@@ -1300,6 +1301,7 @@ type StoredImage = {
   jpeg: Buffer | null;
   cropped: boolean;
   previewPath?: string | null;
+  stopGeneration?: boolean;
 };
 
 async function persistGenerated(input: {
@@ -1576,7 +1578,7 @@ async function runMidjourneyBatch(
       let slot = pickSlot(row);
       try {
         if (!slot) {
-          if (!(await extendPlan(row))) return null;
+          if (!(await extendPlan(row, genAbort.signal))) return null;
           if (stopped() || creditStop) return { kind: "stop" };
           slot = pickSlot(getJobRow(jobId) ?? row);
           if (!slot) return null;
@@ -1643,19 +1645,26 @@ async function generateAttempt(input: {
       quality: input.quality,
       signal: input.signal,
     });
-    return persistGenerated({
+    input.signal?.throwIfAborted();
+    const saved = await persistGenerated({
       jobId: input.jobId,
       raw,
       requestedRatio: input.requestedRatio,
       longSide: input.longSide,
     });
+    if (saved.error && input.provider.id === "openrouter") {
+      logBatch(input.jobId, "ERROR", saved.error);
+      return { ...saved, error: "OpenRouter returned an image, but Genesis could not read or save it. Check the diagnostics and your OpenRouter activity before resuming.", stopGeneration: true };
+    }
+    return saved;
   } catch (error) {
-    if (error instanceof Error && (error.name === "AbortError" || input.signal?.aborted)) {
+    if (input.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
       return { id: crypto.randomUUID(), error: "aborted", relative: null, jpeg: null, cropped: false };
     }
     return {
       id: crypto.randomUUID(),
       error: clientError(error, "Generation failed"),
+      stopGeneration: error instanceof OpenRouterImageError,
       relative: null,
       jpeg: null,
       cropped: false,

@@ -2,6 +2,7 @@ const { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, shell } = requir
 const { installMidjourney, logoutMidjourney, midjourneyEnv, shutdownMidjourney } = require("./midjourney");
 const { createPhotoKeyworderAuth, startPhotoKeyworderBroker } = require("./photokeyworder-auth");
 const { spawn, spawnSync } = require("node:child_process");
+const { randomBytes, randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
@@ -11,7 +12,7 @@ const devEdition = app.isPackaged && require("./package.json").genesisEdition ==
 const repoRoot = path.resolve(__dirname, "..");
 /** The page origin keeps the same port across launches, so the studio's localStorage survives a restart. */
 const PREFERRED_PORT = devEdition ? 43174 : 43173;
-const folderToken = require("node:crypto").randomUUID();
+const folderToken = randomUUID();
 let studioOrigin = "";
 
 function listenOn(port) {
@@ -40,7 +41,7 @@ function scrub(chunk) {
   process.stdout.write(text);
 }
 
-function localEnv(port) {
+function localEnv(port, sessionToken) {
   const userData = app.getPath("userData");
   const dataDir = path.join(userData, "data");
   fs.mkdirSync(dataDir, { recursive: true });
@@ -58,6 +59,8 @@ function localEnv(port) {
   env.LOTTO_SECRETS_PATH = path.join(userData, "secrets.json");
   env.LOTTO_DATA_DIR = dataDir;
   env.GENESIS_FOLDER_TOKEN = folderToken;
+  env.GENESIS_DESKTOP_ORIGIN = `http://127.0.0.1:${port}`;
+  env.GENESIS_DESKTOP_SESSION = sessionToken;
   env.GENESIS_PK_SOCKET = photoKeyworderBroker.socket;
   env.GENESIS_PK_BROKER_SECRET = photoKeyworderBroker.secret;
   env.HOSTNAME = "127.0.0.1";
@@ -72,8 +75,8 @@ function localEnv(port) {
   return env;
 }
 
-function startServer(port) {
-  const env = localEnv(port);
+function startServer(port, sessionToken) {
+  const env = localEnv(port, sessionToken);
   if (app.isPackaged) {
     const serverDir = path.join(process.resourcesPath, "server", "app");
     const entry = path.join(serverDir, "server.js");
@@ -141,6 +144,13 @@ let mainWindow = null;
 let quitting = false;
 let photoKeyworderAuth;
 let photoKeyworderBroker;
+let studioSessionToken;
+
+function studioFetch(route, options = {}) {
+  const headers = new Headers(options.headers);
+  headers.set("x-genesis-session", studioSessionToken);
+  return fetch(studioOrigin + route, { ...options, headers, redirect: "error" });
+}
 
 function killServerTree() {
   const child = serverProcess;
@@ -204,7 +214,7 @@ async function createWindow() {
       photoKeyworderAuth = createPhotoKeyworderAuth({
         userData, safeStorage, openExternal: shell.openExternal,
         async removeLegacy() {
-          const response = await fetch(`${studioOrigin}/api/photokeyworder/session`, {
+          const response = await studioFetch("/api/photokeyworder/session", {
             method: "DELETE",
             headers: { Authorization: `Bearer ${photoKeyworderBroker.secret}` },
             signal: AbortSignal.timeout(2000),
@@ -221,7 +231,8 @@ async function createWindow() {
     return;
   }
 
-  serverProcess = startServer(port);
+  studioSessionToken = randomBytes(32).toString("hex");
+  serverProcess = startServer(port, studioSessionToken);
   if (!serverProcess) {
     void win.loadURL(
       failureHtml("Manca il server locale dentro l'app. Ricostruisci Genesis su questo computer."),
@@ -250,6 +261,10 @@ async function createWindow() {
   });
   try {
     await waitForServer(port, serverProcess);
+    await win.webContents.session.cookies.set({
+      url: `${origin}/api`, name: `genesis-session-${port}`, value: studioSessionToken,
+      path: "/api", httpOnly: true, sameSite: "strict",
+    });
     void win.loadURL(`${origin}/`);
   } catch {
     void win.loadURL(failureHtml("Il lavoro su questo computer non è partito. Riavvia Genesis."));
@@ -264,7 +279,7 @@ ipcMain.handle("photokeyworder-account", async (event, action) => {
   if (action === "connect") {
     const result = await photoKeyworderAuth.login();
     if (result.connected) {
-      const response = await fetch(`${studioOrigin}/api/photokeyworder/session`, {
+      const response = await studioFetch("/api/photokeyworder/session", {
         method: "POST",
         headers: { Authorization: `Bearer ${photoKeyworderBroker.secret}` },
         signal: AbortSignal.timeout(10_000),
@@ -281,7 +296,7 @@ ipcMain.handle("photokeyworder-account", async (event, action) => {
 ipcMain.handle("logout-midjourney", async (event) => {
   if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame ||
       new URL(event.senderFrame.url).origin !== studioOrigin) throw new Error("Open Connections in Genesis.");
-  const response = await fetch(studioOrigin + "/api/status", { signal: AbortSignal.timeout(15000) });
+  const response = await studioFetch("/api/status", { signal: AbortSignal.timeout(15000) });
   if (!response.ok) throw new Error("Batch status unavailable.");
   if ((await response.json()).midjourneyInUse !== false) return "busy";
   return logoutMidjourney();
@@ -300,7 +315,7 @@ ipcMain.handle("folder-culling", async (event, input = {}) => {
     if (choice.canceled || !choice.filePaths.length) return null;
     payload.root = choice.filePaths[0];
   }
-  const response = await fetch(studioOrigin + "/api/folder-culling", { method: "POST",
+  const response = await studioFetch("/api/folder-culling", { method: "POST",
     headers: { "Content-Type": "application/json", "x-genesis-folder": folderToken }, body: JSON.stringify(payload) });
   return response.json();
 });
