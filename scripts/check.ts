@@ -113,7 +113,7 @@ import { simulateImage } from "../src/lib/simulate";
 import { ILLUSTRATION_LOCK, parseCreative, stripPhotoLanguage } from "../src/lib/creative";
 import { depictsPeople, peopleAutoFraming, peopleFramingDecks, peopleVariationGuidance, scenePeopleFraming } from "../src/lib/people-variety";
 import { backgroundClause, backgroundRules, canIsolateScene, parseBackground, resolveBackground } from "../src/lib/background";
-import { clearSceneMemory, DIRECT_VARIETY, interleaveScenes, planThemeScenes, rememberedScenes, rememberScenes, SCENE_WRITER_MODELS, scenePlannerSystem, sceneTemperature, shouldPlanFreshScenes, usesExactPrompt } from "../src/lib/scene-plan";
+import { christmasExamples, clearSceneMemory, DIRECT_VARIETY, dropSemanticDuplicates, SCENE_DEDUP_MODELS, SCENE_MEMORY_PER_THEME, interleaveScenes, planThemeScenes, rememberedScenes, rememberScenes, SCENE_WRITER_MODELS, scenePlannerSystem, sceneTemperature, shouldPlanFreshScenes, usesExactPrompt } from "../src/lib/scene-plan";
 import { SIMILAR_THRESHOLD, visualPrint, visualSimilarity } from "../src/lib/series-similarity";
 import { DESTINATION_REQUIRED } from "../src/lib/user-messages";
 import { categorySubject, coreSubject, CUSTOM_THEME, lottoSubject, stockBrief, STOCK_THEMES, themeChoices, wantsIllustration } from "../src/lib/themes";
@@ -1689,7 +1689,7 @@ async function main() {
         brief: stockBrief({ themeIt, customPrompt: "", targetCount: 6, ratio: "3:2" }),
         count: 6, variety: 0.7, creative: parseCreative({}),
       });
-      assert.deepEqual(calls, [...SCENE_WRITER_MODELS]);
+      assert.deepEqual(calls.slice(0, SCENE_WRITER_MODELS.length), [...SCENE_WRITER_MODELS]);
       assert.ok(planned.includes(good), `${themeIt}: valid concrete subject was lost`);
       if (themeIt === "Business & Office") {
         assert.ok(planned.some((scene) => /folded arms/.test(scene)));
@@ -1704,6 +1704,89 @@ async function main() {
     else process.env.OPENROUTER_API_KEY = previousPlanningKey;
     clearSceneMemory();
   }
+  {
+    // Memory is per theme: a busy theme no longer pushes another theme's history out.
+    clearSceneMemory();
+    rememberScenes("a cat", ["a cat asleep in a cardboard box"]);
+    rememberScenes("a dog", Array.from({ length: 400 }, (_, index) => `a dog scene number ${index}`));
+    assert.deepEqual(rememberedScenes("a cat"), ["a cat asleep in a cardboard box"]);
+    assert.equal(rememberedScenes("a dog").length, SCENE_MEMORY_PER_THEME);
+    assert.equal(rememberedScenes("a dog").at(-1), "a dog scene number 399");
+    rememberScenes("a cat", ["A cat asleep in a cardboard box."]);
+    assert.equal(rememberedScenes("a cat").length, 1);
+    clearSceneMemory();
+  }
+  {
+    // Each writer gets its own territory and seed, earlier batches stay visible next to this batch,
+    // and a short first round triggers a second round before templates fill gaps.
+    clearSceneMemory();
+    rememberScenes("a dog", ["A dog digging in a muddy garden bed"]);
+    const previousFetch = globalThis.fetch;
+    const previousKey = process.env.OPENROUTER_API_KEY;
+    process.env.OPENROUTER_API_KEY = "planning-test-key";
+    const users: string[] = [];
+    let writerCalls = 0;
+    let dedupCalls = 0;
+    globalThis.fetch = async (_url, init) => {
+      const request = JSON.parse(String(init?.body)) as { model: string; messages: { content: string }[] };
+      if (/USED scenes/.test(request.messages[1].content)) {
+        dedupCalls += 1;
+        assert.ok((SCENE_DEDUP_MODELS as readonly string[]).includes(request.model));
+        // Scene 2 says the same thing as scene 1 in other words.
+        return Response.json({ choices: [{ message: { content: JSON.stringify({ duplicates: [2] }) } }] });
+      }
+      users.push(request.messages[1].content);
+      writerCalls += 1;
+      const n = writerCalls;
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ scenes: [
+        `A dog napping on a sofa number ${n}`,
+        `A dog dozing on a couch variant ${n}`,
+        `A dog carrying a stick across a stream ${n}`,
+      ] }) } }] });
+    };
+    try {
+      const planned = await planThemeScenes({
+        brief: stockBrief({ themeIt: "Dog", customPrompt: "", targetCount: 12, ratio: "3:2" }),
+        count: 12, variety: 0.7, creative: parseCreative({}),
+        avoid: ["A dog shaking water off on a lakeside dock"],
+      });
+      assert.equal(new Set(users.slice(0, 4).map((user) => user.match(/Your territory: ([^\n]+)/)?.[1])).size, 4);
+      assert.equal(new Set(users.slice(0, 4).map((user) => user.match(/Creative seed (\w+)/)?.[1])).size, 4);
+      assert.match(users[0]!, /Already planned in this batch[^\n]*lakeside dock/);
+      assert.match(users[0]!, /Used in earlier batches[^\n]*muddy garden/);
+      assert.match(users[0]!, /How many scenes: 5/);
+      assert.ok(writerCalls > 4, "a second writer round fills the gaps");
+      assert.ok(dedupCalls >= 1);
+      assert.ok(planned.length > 0 && planned.length <= 12);
+    } finally {
+      globalThis.fetch = previousFetch;
+      if (previousKey === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = previousKey;
+      clearSceneMemory();
+    }
+  }
+  {
+    const previousFetch = globalThis.fetch;
+    const previousKey = process.env.OPENROUTER_API_KEY;
+    process.env.OPENROUTER_API_KEY = "planning-test-key";
+    try {
+      globalThis.fetch = async () => Response.json({ choices: [{ message: { content: '{"duplicates":[2]}' } }] });
+      assert.deepEqual(
+        await dropSemanticDuplicates({ candidates: ["a cat napping on a sofa", "a kitten dozing on a couch", "a cat chasing a laser dot"], used: [], theme: "a cat" }),
+        ["a cat napping on a sofa", "a cat chasing a laser dot"],
+      );
+      globalThis.fetch = async () => Response.json({ choices: [{ message: { content: "not json" } }] });
+      assert.deepEqual(await dropSemanticDuplicates({ candidates: ["one idea", "two idea"], used: [], theme: "x" }), ["one idea", "two idea"]);
+      globalThis.fetch = async () => Response.json({ choices: [{ message: { content: '{"duplicates":[1,2,3]}' } }] });
+      assert.equal((await dropSemanticDuplicates({ candidates: ["a", "b", "c"], used: [], theme: "x" })).length, 3);
+    } finally {
+      globalThis.fetch = previousFetch;
+      if (previousKey === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = previousKey;
+    }
+  }
+  assert.notEqual(christmasExamples(() => 0), christmasExamples(() => 0.99));
+  assert.match(scenePlannerSystem(1, parseCreative({}), "Christmas", () => 0.99), /Christmas trees? decorating itself/);
   rememberScenes("harbor christmas", ["lanterns along a christmas harbor at dusk"]);
   const memoryFile = path.join(dir, "scene-memory.json");
   const storedMemory = JSON.parse(fs.readFileSync(memoryFile, "utf8")) as { scene: string }[];
