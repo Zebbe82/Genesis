@@ -706,6 +706,12 @@ async function settleDelivery(jobId: string): Promise<void> {
   });
 }
 
+/** The scene sentence of a slot, for the "already used" list. Older plans only have the full prompt. */
+function planScene(slot: PlannedPrompt): string {
+  if (slot.scene?.trim()) return slot.scene.trim();
+  return slot.prompt.replace(/^(?:Commercial photograph|2D flat vector digital illustration, crisp outlines|3D stylized studio render, modeled geometry)\.\s*/i, "").split(".")[0]?.trim().slice(0, 220) ?? "";
+}
+
 async function extendPlan(row: JobRow, signal: AbortSignal): Promise<boolean> {
   const plan = readPlan(row);
   if (plan.length >= row.safety_cap) return false;
@@ -729,7 +735,7 @@ async function extendPlan(row: JobRow, signal: AbortSignal): Promise<boolean> {
       variety,
       creative,
       signal,
-      avoid: plan.map((slot) => slot.prompt.split(/Camera:|Composition:/i)[0]?.trim().slice(0, 220) ?? slot.prompt.slice(0, 220)),
+      avoid: plan.map(planScene),
     });
   } catch (error) {
     signal.throwIfAborted();
@@ -896,7 +902,8 @@ async function primeCreativeScenes(row: JobRow, signal: AbortSignal): Promise<vo
     variety,
     creative,
     signal,
-    avoid: plan.map((slot) => slot.prompt.slice(0, 180)),
+    // The opening plan is a local placeholder that is replaced here, so it is not "already used".
+    avoid: [],
   });
   signal.throwIfAborted();
   if (scenes.length < 1) return;

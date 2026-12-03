@@ -36,6 +36,8 @@ export type PlannedPrompt = {
   variety?: number;
   /** Composition label, separate from the concept. */
   framing?: string;
+  /** Scene sentence alone, without style, light, or constraints. Absent on older plans. */
+  scene?: string;
 };
 
 export type JobStatus = "running" | "paused" | "done" | "failed" | "stopped";

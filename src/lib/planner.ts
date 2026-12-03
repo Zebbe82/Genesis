@@ -241,6 +241,7 @@ export function buildPlan(options: {
       conceptKey: conceptKey(conceptOf(body, [bankTheme])),
       variety,
       framing,
+      scene: body,
     });
   }
 
